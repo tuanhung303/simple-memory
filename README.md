@@ -19,7 +19,7 @@ Store verified facts and architectural decisions from the shell with no embeddin
 - **Evidence-tagged records**: Items store an evidence tag, kind, local timestamp, and extracted references (tickets, commits, paths).
 - **Signal-first default ranking**: Exact references rank first, then exact phrases, accented matches, and weighted BM25 biased toward durable verified/decided records.
 - **Dual folded and raw FTS5 search**: Folds accents (`dorde` finds `Đorđe`, `cafe` finds `café`) while scoring exact accents higher and prefix-matching 4+ letter ASCII words.
-- **Automatic catch-up without cron**: The prompt hook triggers one background pass at most every 10 minutes to rotate checked backups (every 24 h, keep 7), import task logs/handoffs/memory files, and summarize idle sessions.
+- **Automatic catch-up without cron**: The prompt hook triggers one background pass at most every 10 minutes to rotate checked backups (every 24 h, keep 7), import task logs/handoffs/memory files, and (when `[capture]` is turned on) summarize idle sessions.
 
 ## Install
 
@@ -299,7 +299,7 @@ Counters that `sm import catch-up` (one line per part), `sm doctor --imports` an
 - `[prompt_hook]`: `enabled`, `model` (`"haiku"` or `"none"`), `timeout`, `limit`, `claude_bin`, `extra_stopwords`, `min_idf` (default `3.0`; `0.0` disables), `local_min_idf` (default `8.0`; `0.0` disables), and `[prompt_hook.projects]` project codes.
 - `[catch_up]`: `enabled`, `interval_minutes` (default `10`).
 - `[upkeep]`: `tasklog_roots` and `handoff_dirs`.
-- `[capture]`: `enabled`, `root` (`~/.claude/projects`), `agy_root` (`~/.gemini/antigravity-cli/brain`, agy conversation logs; `""` turns it off, a missing folder reads nothing), `idle_minutes`, `since_days`, `min_prompts`, `max_per_run`, `model`, `timeout`, `dialogue_chars`.
+- `[capture]`: `enabled` (off by default; turning it on sends transcript excerpts to Haiku), `root` (`~/.claude/projects`), `agy_root` (`~/.gemini/antigravity-cli/brain`, agy conversation logs; `""` turns it off, a missing folder reads nothing), `idle_minutes`, `since_days`, `min_prompts`, `max_per_run`, `model`, `timeout`, `dialogue_chars`.
 - `[automemory]`: `enabled`, `root` (`~/.claude/projects`).
 - `[scopes]` and `[backup]`: Path matchers plus backup `interval_hours` (`24`) and `keep` (`7`).
 
@@ -317,7 +317,7 @@ Environment variables:
 <details>
 <summary>Privacy, redaction, and limits</summary>
 
-- **Local by default**: Everything stays in your local `memory.db`. Model calls run only when Claude Haiku is invoked through your local `claude -p` for `[prompt_hook]` query distillation or `[capture]` session cards (disable either in `config.toml`).
+- **Local by default**: Everything stays in your local `memory.db`. Model calls run only when Claude Haiku is invoked through your local `claude -p` for `[prompt_hook]` query distillation (on by default) or `[capture]` session cards (opt-in); set either in `config.toml`.
 - **Automatic write redaction**: `put_item` and `put_items_batch` strip `<private>...</private>` blocks and replace known secret shapes (private keys, cloud access keys, API tokens such as `sk-`/token prefixes, JWTs, bearer tokens, signed URL query parameters, URL credentials, and `password=`-style assignments) with `[REDACTED:<kind>]` before SQLite insert.
 - **Redaction limits**: Redaction is pattern-based and best effort; a credential URL is caught in the `user:password@` form, including an empty user (`redis://:password@host`), a `/` in the password after a user without a dot, and a known token shape (such as an AWS access key id) as the user or in the password next to a `/`. It is not caught when the password holds a quote, when a bare token stands alone as the user part with no known token shape, or, unless the user is a known token shape, when the user holds a dot and the password a `/`, when the password starts with `/` or has only digits before its first `/`, or when it holds both `:` and `/`; text of the form `scheme://word:word/path@suffix` on a host without a dot (such as an scp-style path inside an `ssh://` URL) is replaced as if it were a credential.
 - **Known limits**: Search is lexical/prefix-based, with no synonyms or semantic embeddings; multi-machine sync is manual (copy `memory.db` or files under `backups/`).

@@ -55,8 +55,8 @@ fn toml_truthy(v: &toml::Value) -> bool {
     }
 }
 
-/// The commented defaults; automemory and capture are switched
-/// off when Claude Code is absent.
+/// The commented defaults; automemory is switched off when Claude Code is absent
+/// (capture is off by default either way).
 pub fn config_text(claude_projects: &Path) -> Result<String, SmError> {
     let text = format!(
         "{CONFIG_HEADER}\n{}",
@@ -71,7 +71,7 @@ pub fn config_text(claude_projects: &Path) -> Result<String, SmError> {
         if line.starts_with('[') {
             section = line.trim_matches(['[', ']']).to_string();
         }
-        if (section == "automemory" || section == "capture") && line == "# enabled = true" {
+        if section == "automemory" && line == "# enabled = true" {
             lines.push(format!(
                 "enabled = false  # no {} at sm init",
                 claude_projects.display()
@@ -118,9 +118,7 @@ pub fn run_init(home: Option<&str>) -> Result<Vec<String>, SmError> {
                 .map_err(|e| SmError::from_io(&e, None))?;
             done.push(format!("created config {cfg_str}"));
             if !claude_projects.is_dir() {
-                done.push(format!(
-                    "no {claude_str}: automemory and session cards are off in {cfg_str}"
-                ));
+                done.push(format!("no {claude_str}: automemory is off in {cfg_str}"));
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -153,6 +151,10 @@ pub fn run_init(home: Option<&str>) -> Result<Vec<String>, SmError> {
             done.push(format!(
                 "{claude_str} exists now: set enabled = true under {} in {cfg_str} to {what}",
                 off.join(" and "),
+            ));
+        } else if off.iter().any(|s| s == "[capture]") {
+            done.push(format!(
+                "session cards are off: set enabled = true under [capture] in {cfg_str} to write them (sends transcript excerpts to Haiku)"
             ));
         }
     }
@@ -314,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn config_text_turns_off_automemory_and_capture_only_when_claude_code_is_absent() {
+    fn config_text_ships_capture_off_and_turns_off_automemory_only_when_claude_code_is_absent() {
         let (_t, d) = tmp();
         let present = Path::new(&d);
         let full = format!(
@@ -322,22 +324,29 @@ mod tests {
             config_toml_value(&defaults_value(), true).unwrap()
         );
         assert_eq!(config_text(present).unwrap(), full);
+        let mut section = "";
+        let mut capture_enabled = Vec::new();
+        for l in full.lines() {
+            if l.starts_with('[') {
+                section = l;
+            }
+            if section == "[capture]" && l.contains("enabled =") {
+                capture_enabled.push(l);
+            }
+        }
+        assert_eq!(capture_enabled, ["# enabled = false"]);
         let absent = Path::new(&d).join("none");
         let text = config_text(&absent).unwrap();
         let off = format!("enabled = false  # no {d}/none at sm init");
         let switched: Vec<&str> = text.lines().filter(|l| *l == off).collect();
-        assert_eq!(switched.len(), 2);
+        assert_eq!(switched.len(), 1);
         assert_eq!(text.replace(&off, "# enabled = true"), full);
-        let mut section = "";
         for l in text.lines() {
             if l.starts_with('[') {
                 section = l;
             }
             if l == off {
-                assert!(
-                    section == "[automemory]" || section == "[capture]",
-                    "{section}"
-                );
+                assert_eq!(section, "[automemory]");
             }
         }
     }
@@ -363,14 +372,17 @@ mod tests {
         );
         let cfg = format!("{h}/config.toml");
         let claude = expand_tilde("~/.claude/projects").unwrap();
-        let note = format!(
-            "no {}: automemory and session cards are off in {h}/config.toml",
-            claude.display()
-        );
-        assert_eq!(
-            lines[3..],
-            if claude.is_dir() { vec![] } else { vec![note] }
-        );
+        let note = if claude.is_dir() {
+            format!(
+                "session cards are off: set enabled = true under [capture] in {h}/config.toml to write them (sends transcript excerpts to Haiku)"
+            )
+        } else {
+            format!(
+                "no {}: automemory is off in {h}/config.toml",
+                claude.display()
+            )
+        };
+        assert_eq!(lines[3..], [note]);
         assert_eq!(
             std::fs::read_to_string(&cfg).unwrap(),
             config_text(&claude).unwrap()
@@ -390,14 +402,16 @@ mod tests {
         );
     }
 
-    /// With `~/.claude/projects` present, init writes every default as a comment and adds no
-    /// note. HOME is the process's, so the check runs in a child test process with its own HOME.
+    /// With `~/.claude/projects` present, init writes every default as a comment and only notes
+    /// that session cards are opt-in. HOME is the process's, so the check runs in a child test
+    /// process with its own HOME.
     #[test]
     fn init_with_claude_code_present_leaves_every_default_on() {
         if let Some(h) = std::env::var_os("SM_D2_INIT_CHILD") {
             let h = h.into_string().unwrap();
             let lines = run_init(Some(&h)).unwrap();
-            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert_eq!(lines.len(), 4, "{lines:?}");
+            assert!(lines[3].starts_with("session cards are off"), "{lines:?}");
             let full = format!(
                 "{PY_HEADER}{}",
                 config_toml_value(&defaults_value(), true).unwrap()

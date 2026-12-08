@@ -82,7 +82,8 @@ pub fn defaults_value() -> toml::Value {
         (
             "capture",
             tbl(vec![
-                ("enabled", toml::Value::Boolean(true)),
+                // Opt-in: cards send transcript excerpts to Haiku.
+                ("enabled", toml::Value::Boolean(false)),
                 ("root", tstr("~/.claude/projects")),
                 ("agy_root", tstr("~/.gemini/antigravity-cli/brain")),
                 ("idle_minutes", int(60)),
@@ -170,7 +171,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ),
     (
         "capture",
-        "Session cards for idle Claude Code sessions and agy conversations (agy_root; \"\" turns it off) with real work and no item (Haiku).",
+        "Session cards for idle Claude Code sessions and agy conversations (agy_root; \"\" turns it off) with real work and no item (Haiku). Off by default: it sends transcript excerpts to Haiku.",
     ),
     (
         "automemory",

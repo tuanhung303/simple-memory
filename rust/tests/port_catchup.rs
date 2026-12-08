@@ -2433,11 +2433,11 @@ fn catchup_skips_automemory_and_sessions_when_off() {
         ),
         (json!(true), json!({"skipped": 1}), json!({"skipped": 1}))
     );
-    // switched on, the same missing roots fail both parts loudly
+    // switched on (capture is opt-in), the same missing roots fail both parts loudly
     write(
         &home.join("config.toml"),
         &format!(
-            "[automemory]\nroot = \"{0}\"\n[capture]\nroot = \"{0}\"\nagy_root = \"\"\n",
+            "[automemory]\nroot = \"{0}\"\n[capture]\nenabled = true\nroot = \"{0}\"\nagy_root = \"\"\n",
             gone.display()
         ),
     );
