@@ -52,5 +52,8 @@ pub fn run_import(m: &ArgMatches, out: &mut CliOut) -> Result<i32, SmError> {
     for link in &r.links_missing {
         out.print(&format!("link_missing: {link}"))?;
     }
+    for id in &j.instruction_like {
+        out.print(&format!("instruction_like: {id}"))?;
+    }
     Ok(0)
 }

@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use serde_json::{Map, Number, Value, json};
 
 use crate::cli::CliOut;
+use crate::core::injection::instruction_warning;
 use crate::core::json::{dumps_ascii, dumps_spaced, json_py_str, loads_strict};
 use crate::core::rank::DEFAULT_QUERY_LIMIT;
 use crate::core::refs::RefsArg;
@@ -505,7 +506,12 @@ impl Server {
             ..Default::default()
         };
         let (item_id, created) = run_put(str_arg(a, "text"), &p)?;
-        Ok((json!({"id": item_id, "created": created}), false))
+        let mut reply = json!({"id": item_id, "created": created});
+        // only when there is one, so a plain put keeps its two-field reply
+        if let Some(w) = instruction_warning(&item_id, str_arg(a, "text")) {
+            reply["warnings"] = json!([w]);
+        }
+        Ok((reply, false))
     }
 
     fn supersede(&self, a: &Args) -> Result<(Value, bool), SmError> {

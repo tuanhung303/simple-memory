@@ -4,6 +4,7 @@ use clap::ArgMatches;
 
 use crate::cli::CliOut;
 use crate::cli::args::{comma_arg, str_arg, str_list_arg};
+use crate::core::injection::instruction_warning;
 use crate::core::refs::RefsArg;
 use crate::error::SmError;
 use crate::service::put::{PutArgs, run_put};
@@ -44,5 +45,9 @@ pub fn run(m: &ArgMatches, out: &mut CliOut) -> Result<i32, SmError> {
         },
     )?;
     out.print(&item_id)?;
+    let text = format!("{}\n{body}", str_arg(m, "title"));
+    if let Some(w) = instruction_warning(&item_id, &text) {
+        out.eprint(&w)?;
+    }
     Ok(0)
 }
