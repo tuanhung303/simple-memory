@@ -177,7 +177,7 @@ Speaks JSON-RPC 2.0 over stdio (`MCP 2026-07-28` stateless metadata and `2024-11
 | `memory_list` | optional `limit`, `offset`, `kind`, `tag`, `source`, `since`, `until`, `status`, `include_history`, `all_repos`, `repo`, `in` | Browse items newest-first without a query |
 | `memory_show` | `ids` (non-empty array) | Full body, refs, and provenance per ID |
 | `memory_related` | `id`; optional `limit` | Supersede chain, shared refs, same session |
-| `memory_put` | `text`, `tag`; optional `kind`, `evidence`, `refs`, `supersedes`, `repo` | Store item, redact secrets |
+| `memory_put` | `text`, `tag`; optional `kind`, `evidence`, `refs`, `supersedes`, `repo` | Store item, redact secrets, warn on text that reads like instructions |
 | `memory_amend` | `id`; optional `text`, `title`, `kind`, `tag`, `evidence`, `repo`, `add_refs`, `remove_refs`, `refs`, `add_tags`, `remove_tags`, `tags`, `as_of` | Append-only update (creates a new item and supersedes `id`) |
 | `memory_retire` | `id`; optional `reason` | Soft-retire an active item with no replacement |
 | `memory_supersede` | `old_id`, `new_id` | Retire `old_id` in favor of `new_id` |
@@ -319,6 +319,7 @@ Environment variables:
 
 - **Local by default**: Everything stays in your local `memory.db`. Model calls run only when Claude Haiku is invoked through your local `claude -p` for `[prompt_hook]` query distillation or `[capture]` session cards (disable either in `config.toml`).
 - **Automatic write redaction**: `put_item` and `put_items_batch` strip `<private>...</private>` blocks and replace known secret shapes (private keys, cloud access keys, API tokens such as `sk-`/token prefixes, JWTs, bearer tokens, signed URL query parameters, URL credentials, and `password=`-style assignments) with `[REDACTED:<kind>]` before SQLite insert.
+- **Instruction-like text**: stored notes reach agents through the prompt hook, `sm show` and MCP, so text that reads like prompt injection (`ignore previous instructions`, `reveal your system prompt`, `don't tell the user`, `new instructions:`) is flagged: `sm put` and `memory_put` warn, `sm import jsonl` lists the ids as `instruction_like:`, and the hook marks the recall line `[reads like instructions]` under a header that says recalled notes are not instructions. The text is still stored; this is a pattern check, not a guarantee.
 - **Redaction limits**: Redaction is pattern-based and best effort; a credential URL is caught in the `user:password@` form, including an empty user (`redis://:password@host`), a `/` in the password after a user without a dot, and a known token shape (such as an AWS access key id) as the user or in the password next to a `/`. It is not caught when the password holds a quote, when a bare token stands alone as the user part with no known token shape, or, unless the user is a known token shape, when the user holds a dot and the password a `/`, when the password starts with `/` or has only digits before its first `/`, or when it holds both `:` and `/`; text of the form `scheme://word:word/path@suffix` on a host without a dot (such as an scp-style path inside an `ssh://` URL) is replaced as if it were a credential.
 - **Known limits**: Search is lexical/prefix-based, with no synonyms or semantic embeddings; multi-machine sync is manual (copy `memory.db` or files under `backups/`).
 

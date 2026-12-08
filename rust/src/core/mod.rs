@@ -1,5 +1,6 @@
 pub mod dedup;
 pub mod fold;
+pub mod injection;
 pub mod item;
 pub mod json;
 pub mod path;
