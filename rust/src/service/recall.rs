@@ -1713,7 +1713,10 @@ pub fn run_prompt_hook_json(
             Ok((query, fetched, below)) => {
                 let query = match below {
                     Some(b) => {
-                        row.insert("local_min_idf".into(), json!(b.min_idf));
+                        row.insert(
+                            "local_min_idf".into(),
+                            json!((b.min_idf * 100.0).round() / 100.0),
+                        );
                         row.insert("best_idf".into(), json!((b.best * 100.0).round() / 100.0));
                         b.query
                     }
@@ -2649,8 +2652,9 @@ mod tests {
 
     #[test]
     fn the_local_floor_waits_for_twenty_active_items_in_scope() {
-        // 19 items: no floor, so two words recall the item; 20 items: the floor 8.0 drops it
-        // (2 * ln 20 = 5.99) and the row says so.
+        // 19 items: no floor, so two words recall the item; 20 items: the default floor scales
+        // to 2 * ln 20 = 5.99, so the same two rare words still recall it, while one rare word
+        // (ln 20 = 3.0) stays under the floor and the row says so.
         let item = [(
             "m_1",
             "Limit HTTP connection pool to 16 sockets per worker",
@@ -2668,8 +2672,15 @@ mod tests {
         assert_eq!(field(&rows(&small)[0], "local_min_idf"), "-");
 
         let full = home_with(19, config, &item);
-        assert_eq!(hook(&full, &fake, prompt, ""), None);
-        let r = &rows(&full)[0];
+        let got = hook(&full, &fake, prompt, "").unwrap();
+        assert_eq!(
+            (got.query.as_str(), ids(&got)),
+            ("connection pool", vec!["m_1"])
+        );
+
+        let one = home_with(19, config, &item);
+        assert_eq!(hook(&one, &fake, "what is the connection now", ""), None);
+        let r = &rows(&one)[0];
         assert_eq!(
             (
                 field(r, "query"),
@@ -2678,10 +2689,10 @@ mod tests {
                 field(r, "best_idf")
             ),
             (
-                "'connection pool'".to_string(),
+                "'connection'".to_string(),
                 "[]".to_string(),
-                "8.0".to_string(),
-                "5.99".to_string()
+                "5.99".to_string(),
+                "3.0".to_string()
             )
         );
     }

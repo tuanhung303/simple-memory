@@ -36,6 +36,9 @@ pub const LOCAL_MAX_TERMS: usize = 12;
 /// An item from the local search is injected only when the idf, ln(scope items / df), of the
 /// query terms it matches sums to at least LOCAL_TAU (lead decision 2026-11-04 06:22).
 pub const LOCAL_TAU: f64 = 8.0;
+/// The default LOCAL_TAU is capped at this many words found in one scope item each, so a small
+/// store does not need more rare words than a large one (custom floors are used as set).
+pub const LOCAL_TAU_RARE_WORDS: f64 = 2.0;
 pub const LOCAL_SEARCH_DEPTH: i64 = 20;
 pub const JSON_SNIPPET_CHARS: usize = 300;
 
@@ -449,6 +452,16 @@ fn over_floor_at(
     ))
 }
 
+/// The local floor for `n_scope` items: the default LOCAL_TAU is capped at
+/// LOCAL_TAU_RARE_WORDS * ln(n_scope); any other configured floor is used as set.
+pub fn effective_local_floor(tau: f64, n_scope: i64) -> f64 {
+    if tau == LOCAL_TAU {
+        tau.min(LOCAL_TAU_RARE_WORDS * (n_scope as f64).ln())
+    } else {
+        tau
+    }
+}
+
 /// Parse and validate `[prompt_hook] local_min_idf`: default `LOCAL_TAU` when missing;
 /// rejects booleans, non-finite floats, negative numbers, and non-numeric values.
 pub fn local_min_idf_from_cfg(cfg: &toml::Value) -> Result<f64, SmError> {
@@ -556,6 +569,7 @@ fn local_query_at<S: AsRef<str>>(
             (query, kept, None)
         });
     }
+    let tau = effective_local_floor(tau, n_scope);
     let (kept, best) = over_floor_at(&conn, found, &units, &df, n_scope, tau)?;
     Ok(if kept.is_empty() {
         let below = BelowFloor {
@@ -1062,6 +1076,20 @@ mod tests {
             [("B-1".to_string(), 3), ("A-1".to_string(), 2)]
         );
         assert!(shared_refs(&hits[..1], "q").is_empty());
+    }
+
+    #[test]
+    fn default_local_floor_scales_with_scope_size_and_custom_floors_stay_as_set() {
+        // two words found in one item each always clear the default floor
+        for n in [20, 30, 54, 55, 1000] {
+            let two_rare = 2.0 * (n as f64).ln();
+            assert!(two_rare >= effective_local_floor(LOCAL_TAU, n), "{n}");
+            assert!((n as f64).ln() < effective_local_floor(LOCAL_TAU, n), "{n}");
+        }
+        assert_eq!(effective_local_floor(LOCAL_TAU, 1000), LOCAL_TAU);
+        assert_eq!(effective_local_floor(3.5, 20), 3.5);
+        assert_eq!(effective_local_floor(12.0, 20), 12.0);
+        assert_eq!(effective_local_floor(0.0, 20), 0.0);
     }
 
     #[test]
