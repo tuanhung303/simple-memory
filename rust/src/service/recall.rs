@@ -543,8 +543,24 @@ fn check_open_path(path: &str) -> Result<(), SmError> {
 }
 
 /// Strip `agy` wrapper tags (`<USER_REQUEST>...</USER_REQUEST>`, `<ADDITIONAL_METADATA>...`,
-/// `<USER_SETTINGS_CHANGE>...`) so short/slash detection and query rewriting see only user text.
+/// `<USER_SETTINGS_CHANGE>...`) and the `/plan` that plan mode puts before the prompt, so
+/// short/slash detection and query rewriting see only user text.
 fn unwrap_agy_user_input(content: &str) -> &str {
+    without_agy_plan(unwrap_agy_tags(content))
+}
+
+/// `agy --mode plan` sends the prompt as `/plan <prompt>`: the text after it is the user's. A
+/// bare `/plan`, or `/planner ...`, stays as it is (a slash command the hook skips).
+fn without_agy_plan(text: &str) -> &str {
+    match text.strip_prefix("/plan") {
+        Some(rest) if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() => {
+            rest.trim()
+        }
+        _ => text,
+    }
+}
+
+fn unwrap_agy_tags(content: &str) -> &str {
     let trimmed = content.trim();
     let Some(after) = trimmed.strip_prefix("<USER_REQUEST>") else {
         return trimmed;
@@ -2798,6 +2814,37 @@ mod tests {
             inputs,
             vec!["a\u{fffd}z zebra loader", "a\u{fffd}z zebra loader"]
         );
+    }
+
+    #[test]
+    fn agy_plan_mode_prompts_are_recalled_and_bare_slash_commands_are_not() {
+        for (raw, want) in [
+            ("/plan why does the loader fail", "why does the loader fail"),
+            (
+                "<USER_REQUEST>\n/plan why does it fail\n</USER_REQUEST>",
+                "why does it fail",
+            ),
+            ("/plan", "/plan"),
+            ("/plan   ", "/plan"),
+            ("/planner list the steps", "/planner list the steps"),
+            ("/help me", "/help me"),
+        ] {
+            assert_eq!(unwrap_agy_user_input(raw), want, "{raw}");
+        }
+        let h = home("", &[("m_1", "zebra loader fail notes", "")]);
+        let fake = Fake::new(Ok((0, "zebra")));
+        let run = |c: &[String], i: &str, tm: f64, e: &[(&str, &str)], w: Option<&str>| {
+            fake.run(c, i, tm, e, w)
+        };
+        let p = |prompt: &str| json!({"lastUserInput": prompt, "conversationId": "conv-plan"});
+        let go =
+            |prompt: &str| run_prompt_hook_json(&p(prompt), true, Some(&h.path), &run).unwrap();
+        // as `agy --mode plan` sends it: the request tag, then `/plan` before the prompt
+        let found = go(
+            "<USER_REQUEST>\n/plan why does the zebra loader fail?\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>",
+        );
+        assert_eq!(found.map(|r| r.items.len()), Some(1));
+        assert_eq!(go("/plan"), None);
     }
 
     #[test]
