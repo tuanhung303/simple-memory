@@ -1273,7 +1273,8 @@ pub fn amend_item(
 
         let old_ref_tokens = split_refs(Some(&RefsArg::Str(&old.refs)));
         let mut extracted_refs: Vec<String> = Vec::new();
-        if new_title != old.title {
+        // a title made from the body's first line is part of the body (see `item_refs`)
+        if new_title != old.title && !new_body.starts_with(new_title.as_str()) {
             extracted_refs.extend(extract_refs(Some(&new_title)));
         }
         if new_body != old.body {

@@ -128,6 +128,18 @@ mod tests {
     }
 
     #[test]
+    fn a_title_made_from_a_long_body_adds_no_cut_refs() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().to_str().unwrap();
+        // the first line runs past 120 chars and the cut falls inside a path
+        let body = format!("{} then ./scripts/install.sh", "w".repeat(111));
+        let (id, _) = run_put(&body, &put(h, "decided", |_| {})).unwrap();
+        let shown = run_show(&id, Some(h)).unwrap();
+        assert!(shown.title.ends_with("then ./s"), "{}", shown.title);
+        assert_eq!(shown.refs, "./scripts/install.sh");
+    }
+
+    #[test]
     fn service_put_show_supersede() {
         let d = tempfile::tempdir().unwrap();
         let h = d.path().to_str().unwrap();

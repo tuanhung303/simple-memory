@@ -266,7 +266,10 @@ pub fn merge_refs(sources: &[Option<RefsArg>]) -> String {
 }
 
 /// `item_refs(refs, title, body, evidence)`: its own refs, then those its text and evidence name.
+/// A title that is the start of the body (one made from its first line) is read as part of it:
+/// cut at 120 chars, its last word could be the head of a path (`./s` of `./scripts/x.sh`).
 pub fn item_refs(refs: &str, title: &str, body: &str, evidence: &str) -> String {
+    let title = if body.starts_with(title) { "" } else { title };
     merge_refs(&[
         Some(RefsArg::Str(refs)),
         Some(RefsArg::List(extract_refs(Some(&format!(
@@ -406,6 +409,21 @@ pub fn source_session_key(source: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_refs_reads_a_title_cut_from_the_body_as_part_of_it() {
+        let body = "run CI, then ./scripts/install.sh and PR-5";
+        // the title is the body's first line cut short: its `./s` is no ref
+        assert_eq!(
+            item_refs("", "run CI, then ./s", body, ""),
+            "PR-5 ./scripts/install.sh"
+        );
+        // a title of its own still gives its refs
+        assert_eq!(
+            item_refs("", "see ADR-004", body, ""),
+            "ADR-004 PR-5 ./scripts/install.sh"
+        );
+    }
 
     #[test]
     fn merge_refs_drops_a_secret_pair_each_source_writes_before_the_dedupe() {
