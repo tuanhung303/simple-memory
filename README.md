@@ -247,7 +247,7 @@ Modules follow a downward architecture (`cli` -> `service` -> `store` / `sources
 | `sm amend ID [...]` | Append-only update: create a new item with changed fields and supersede `ID` atomically |
 | `sm list [...]` | Browse items newest-first without a query (`--limit`, `--offset`, `--repo \| --all \| --in`, `--kind`, `--tag`, `--source`, `--since`, `--until`, `--status \| --include-history`, `--format`) |
 | `sm import tasklog\|handoff\|proposal PATH` | Import YAML task logs, Markdown handoffs, or proposal JSONL (`--apply`, `--dry-run`) |
-| `sm import automemory \| sessions \| jsonl \| catch-up` | Sync Claude memory files, summarize idle Claude Code sessions and agy conversations, import JSONL, or run full catch-up |
+| `sm import automemory \| sessions \| jsonl \| catch-up` | Sync Claude memory files, summarize idle Claude Code sessions, agy conversations and OMP sessions, import JSONL, or run full catch-up |
 | `sm export [--include-history] [--repo R \| --all]` | Dump items sorted by ID as JSONL to stdout |
 | `sm upkeep [--dry-run] [--report]` | Retire older/claimed session handoffs; `--report` flags near-duplicates and stale items |
 | `sm backup [--keep N]` | Checked SQLite backup in `backups/` |
@@ -299,7 +299,7 @@ Counters that `sm import catch-up` (one line per part), `sm doctor --imports` an
 - `[prompt_hook]`: `enabled`, `model` (`"haiku"` or `"none"`), `timeout`, `limit`, `claude_bin`, `extra_stopwords`, `min_idf` (default `3.0`; `0.0` disables), `local_min_idf` (default `8.0`; `0.0` disables), and `[prompt_hook.projects]` project codes.
 - `[catch_up]`: `enabled`, `interval_minutes` (default `10`).
 - `[upkeep]`: `tasklog_roots` and `handoff_dirs`.
-- `[capture]`: `enabled`, `root` (`~/.claude/projects`), `agy_root` (`~/.gemini/antigravity-cli/brain`, agy conversation logs; `""` turns it off, a missing folder reads nothing), `idle_minutes`, `since_days`, `min_prompts`, `max_per_run`, `model`, `timeout`, `dialogue_chars`.
+- `[capture]`: `enabled`, `root` (`~/.claude/projects`), `agy_root` (`~/.gemini/antigravity-cli/brain`, agy conversation logs; `""` turns it off, a missing folder reads nothing), `omp_root` (`~/.omp/agent/sessions`, OMP session files; the repo comes from each session's cwd; `""` turns it off, a missing folder reads nothing), `idle_minutes`, `since_days`, `min_prompts`, `max_per_run`, `model`, `timeout`, `dialogue_chars`.
 - `[automemory]`: `enabled`, `root` (`~/.claude/projects`).
 - `[scopes]` and `[backup]`: Path matchers plus backup `interval_hours` (`24`) and `keep` (`7`).
 

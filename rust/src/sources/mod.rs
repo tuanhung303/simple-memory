@@ -1,6 +1,7 @@
 pub mod agy;
 pub mod automemory;
 pub mod handoff;
+pub mod omp;
 pub mod proposal;
 pub mod tasklog;
 pub mod transcript;

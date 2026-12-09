@@ -85,6 +85,7 @@ pub fn defaults_value() -> toml::Value {
                 ("enabled", toml::Value::Boolean(true)),
                 ("root", tstr("~/.claude/projects")),
                 ("agy_root", tstr("~/.gemini/antigravity-cli/brain")),
+                ("omp_root", tstr("~/.omp/agent/sessions")),
                 ("idle_minutes", int(60)),
                 ("since_days", int(14)),
                 ("min_prompts", int(5)),
@@ -170,7 +171,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ),
     (
         "capture",
-        "Session cards for idle Claude Code sessions and agy conversations (agy_root; \"\" turns it off) with real work and no item (Haiku).",
+        "Session cards for idle Claude Code sessions, agy conversations (agy_root) and OMP sessions (omp_root; \"\" turns either off) with real work and no item (Haiku).",
     ),
     (
         "automemory",

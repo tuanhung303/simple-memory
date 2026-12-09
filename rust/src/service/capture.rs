@@ -1,5 +1,6 @@
-//! Session cards: one `episode` item per Claude Code session or agy conversation that did real
-//! work and left no item. Also holds `run_process`, the subprocess runner for capture, catch-up, and config lookups.
+//! Session cards: one `episode` item per Claude Code session, agy conversation or OMP session that
+//! did real work and left no item. Also holds `run_process`, the subprocess runner for capture,
+//! catch-up, and config lookups.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use crate::service::import_::{
     cfg_get_val, float_of_val, int_of_val, toml_py_str, toml_truthy, toml_type_name,
 };
 use crate::sources::agy::{self, conversation_id, dispatched_ids, scan_agy};
+use crate::sources::omp::{self, scan_omp};
 use crate::sources::transcript::{SessionScan, lanes_put_until, scan_transcript};
 use crate::store::connect::connect;
 use crate::store::items::{file_backed, put_items_batch};
@@ -605,6 +607,7 @@ fn agy_repo(scan: &SessionScan, aliases: &Aliases, roots: &RepoRoots) -> String 
 enum Origin {
     Claude,
     Agy,
+    Omp,
 }
 
 impl Origin {
@@ -612,6 +615,7 @@ impl Origin {
         match self {
             Origin::Claude => scan_transcript(path, chars, after),
             Origin::Agy => scan_agy(path, chars, after),
+            Origin::Omp => scan_omp(path, chars, after),
         }
     }
 
@@ -619,6 +623,7 @@ impl Origin {
         match self {
             Origin::Claude => path_stem(path).to_string(),
             Origin::Agy => conversation_id(path),
+            Origin::Omp => omp::session_id(path),
         }
     }
 }
@@ -825,7 +830,7 @@ fn decide(
         Some(t) => {
             let p = after(&scan.prompt_times, t);
             let c = match origin {
-                Origin::Claude => after(&scan.commit_times, t),
+                Origin::Claude | Origin::Omp => after(&scan.commit_times, t),
                 Origin::Agy => 0,
             };
             work_kind(p, c, min_prompts) == "candidate"
@@ -841,7 +846,9 @@ fn decide(
         .copied()
         .chain(scan.put_until)
         .reduce(f64::max);
-    if work_after(cover) {
+    // only saves work: a lane put can only move the cover later, which leaves less work after it.
+    // OMP subagent sessions sit elsewhere, in their own format, so OMP has no lanes to read.
+    if !matches!(origin, Origin::Omp) && work_after(cover) {
         cover = cover
             .into_iter()
             .chain(lanes_put_until(path)?)
@@ -945,6 +952,11 @@ pub fn capture_sessions_val(
         Some(_) => dispatched_ids(&expand_tilde(agy::LEDGER)?)?,
         None => HashSet::new(),
     };
+    // OMP is optional too; its sessions name their cwd, as Claude Code transcripts do
+    let omp_root = match toml_py_str(cfg_get_val(cap_cfg, "omp_root")?) {
+        r if r.is_empty() => None,
+        r => Some(expand_tilde(&r)?).filter(|p| p.is_dir()),
+    };
     let repo_roots = match &agy_root {
         Some(_) => RepoRoots::scan(&roots)?,
         None => RepoRoots::default(),
@@ -964,7 +976,15 @@ pub fn capture_sessions_val(
             Some(r) => glob_pattern(r, agy::LOG_GLOB)?,
             None => Vec::new(),
         };
-        for (path, origin) in claude.chain(agy_logs.into_iter().map(|p| (p, Origin::Agy))) {
+        let omp_logs = match &omp_root {
+            Some(r) => glob_pattern(r, omp::LOG_GLOB)?,
+            None => Vec::new(),
+        };
+        let others = agy_logs
+            .into_iter()
+            .map(|p| (p, Origin::Agy))
+            .chain(omp_logs.into_iter().map(|p| (p, Origin::Omp)));
+        for (path, origin) in claude.chain(others) {
             let md = std::fs::metadata(&path).map_err(|e| SmError::from_io(&e, Some(&path)))?;
             let mt = path_mtime(&path)?;
             if oldest <= mt {
@@ -1024,6 +1044,7 @@ pub fn capture_sessions_val(
                         card_repo(&scan, parent_name, &al, &roots)?
                     }
                     Origin::Agy => agy_repo(&scan, &al, &repo_roots),
+                    Origin::Omp => card_repo(&scan, "", &al, &roots)?,
                 };
                 if repo.is_empty() {
                     decision = "unmapped";

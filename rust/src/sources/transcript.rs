@@ -200,7 +200,7 @@ fn or_empty_get<'a>(v: Option<&'a Value>, key: &str) -> Result<Option<&'a Value>
     }
 }
 
-fn texts(content: Option<&Value>) -> Result<Vec<String>, SmError> {
+pub(crate) fn texts(content: Option<&Value>) -> Result<Vec<String>, SmError> {
     if let Some(Value::String(s)) = content {
         return Ok(vec![s.clone()]);
     }

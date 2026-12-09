@@ -204,8 +204,14 @@ impl Env {
         } else {
             "agy_root = \"\"\n"
         };
+        // OMP too: the default omp_root is under the real HOME
+        let omp = if capture_extra.contains("omp_root") {
+            ""
+        } else {
+            "omp_root = \"\"\n"
+        };
         let text = format!(
-            "[capture]\nroot = \"{}\"\n{agy}{capture_extra}\n{bin}{other}",
+            "[capture]\nroot = \"{}\"\n{agy}{omp}{capture_extra}\n{bin}{other}",
             self.root.display()
         );
         common::write(&self.home.join("config.toml"), &text);
@@ -1953,4 +1959,156 @@ fn a_file_that_is_not_utf8_is_counted_unreadable_and_the_run_goes_on() {
         out.starts_with("import sessions (applied): scanned=0 unchanged=3 "),
         "{out}"
     );
+}
+
+// ---------------------------------------------------------------- OMP sessions
+
+const OMP_SID: &str = "01aaaaaa-4444-7444-8444-00000000000d";
+const OMP_TS: &str = "2027-01-15T08:00:00.000Z";
+
+/// An OMP session row of `role` with `content`.
+fn omp_msg(role: &str, content: Value) -> Value {
+    json!({"type": "message", "timestamp": OMP_TS, "message": {"role": role, "content": content}})
+}
+
+/// An OMP session in `cwd`: `prompts` owner prompts, each answered, then one commit.
+fn omp_rows(cwd: &str, prompts: usize) -> Vec<Value> {
+    let mut rows = vec![
+        json!({"type": "title", "v": 1, "title": "x"}),
+        json!({"type": "session", "version": 3, "id": OMP_SID, "timestamp": OMP_TS, "cwd": cwd}),
+    ];
+    for n in 0..prompts {
+        rows.push(omp_msg(
+            "user",
+            json!([{"type": "text", "text": format!("step {n} of the beta work")}]),
+        ));
+        rows.push(omp_msg(
+            "assistant",
+            json!([{"type": "text", "text": format!("Done with step {n}.")}]),
+        ));
+    }
+    rows.push(omp_msg(
+        "assistant",
+        json!([{"type": "toolCall", "id": "t1", "name": "bash",
+            "arguments": {"command": "git commit -m 'fix beta loader'"}}]),
+    ));
+    rows.push(
+        json!({"type": "message", "timestamp": OMP_TS, "message": {"role": "toolResult",
+        "toolCallId": "t1", "toolName": "bash", "isError": false,
+        "content": [{"type": "text", "text": "[main abc1234] fix beta loader\n 1 file changed"}]}}),
+    );
+    rows
+}
+
+impl Env {
+    fn omp_root(&self) -> PathBuf {
+        self.tmp.join("omp-sessions")
+    }
+
+    /// `[capture] omp_root` set; the stub answers for Haiku.
+    fn omp_config(&self) {
+        self.write_config(
+            &format!("omp_root = \"{}\"", self.omp_root().display()),
+            "",
+            Some(&self.stub.join("claude")),
+        );
+    }
+}
+
+#[test]
+fn omp_session_gets_one_card_with_the_repo_of_its_cwd() {
+    let env = Env::new();
+    env.omp_config();
+    // the cwd is a git repo, as for a Claude Code session
+    let cwd = env.repo.clone();
+    let log = write_rows(
+        &env.omp_root()
+            .join("-code-beta")
+            .join(format!("2027-01-15T07-00-00-000Z_{OMP_SID}.jsonl")),
+        &omp_rows(cwd.to_str().unwrap(), 5),
+        now_epoch() - 2.0 * HOUR,
+    );
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "import sessions (applied): scanned=1 unchanged=0 active=0 headless=0 light=0 covered=0 \
+             unmapped=0 candidates=1 carded=1 plain=0 unreadable=0",
+            "  repo alpha: 1",
+        ]
+    );
+    let got = cards(&env.home);
+    assert_eq!(got.len(), 1);
+    let card = &got[0];
+    assert_eq!(card.repo, "alpha");
+    assert_eq!(card.source, format!("session:{OMP_SID}"));
+    assert_eq!(card.evidence, log.to_str().unwrap());
+    assert!(
+        card.body.ends_with(&format!(
+            "\n\nSession {OMP_SID}: owner prompts 5, commits 1, last active 2027-01-15T08:00:00+00:00."
+        )),
+        "{}",
+        card.body
+    );
+    assert!(
+        card.refs.split_whitespace().any(|r| r == "abc1234"),
+        "{}",
+        card.refs
+    );
+    let calls = env.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0]
+            .stdin
+            .starts_with("Owner: step 0 of the beta work\n\nAgent: Done with step 0."),
+        "{}",
+        calls[0].stdin
+    );
+    // the same file again is unchanged, not carded twice
+    let (_, out, _) = env.sm(&["import", "sessions"]);
+    assert!(out.contains("scanned=0 unchanged=1"), "{out}");
+}
+
+#[test]
+fn empty_or_missing_omp_root_turns_the_source_off() {
+    let env = Env::new();
+    env.omp_config();
+    write_rows(
+        &env.omp_root()
+            .join("-code-beta")
+            .join(format!("t_{OMP_SID}.jsonl")),
+        &omp_rows(env.repo.to_str().unwrap(), 5),
+        now_epoch() - 2.0 * HOUR,
+    );
+    // the default root has the session too, so "" reading nothing shows it is off, not defaulted
+    let default_root = env
+        .home
+        .parent()
+        .unwrap()
+        .join(".omp/agent/sessions/-code-beta");
+    write_rows(
+        &default_root.join(format!("t_{OMP_SID}.jsonl")),
+        &omp_rows(env.repo.to_str().unwrap(), 5),
+        now_epoch() - 2.0 * HOUR,
+    );
+    // set, the source reads the session
+    let (rc, out, err) = env.sm(&["import", "sessions", "--dry-run"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(
+        out.starts_with("import sessions (dry-run): scanned=1 "),
+        "{out}"
+    );
+    for root in [
+        String::new(),
+        env.tmp.join("no-such-folder").display().to_string(),
+    ] {
+        env.write_config(&format!("omp_root = \"{root}\""), "", None);
+        let (rc, out, err) = env.sm(&["import", "sessions", "--dry-run"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(
+            out.starts_with("import sessions (dry-run): scanned=0 "),
+            "{root}: {out}"
+        );
+    }
 }
