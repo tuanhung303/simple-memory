@@ -817,7 +817,10 @@ fn decide(
     full: &Covers,
     dialogue_chars: i64,
 ) -> Result<(&'static str, SessionScan), SmError> {
-    let kind = work_kind(scan.prompts, scan.commits, min_prompts);
+    // a continued session's parent already met the bar, so one new prompt earns its first card;
+    // work after that card (`work_after`) needs `min_prompts` as in any session
+    let first_bar = if scan.continued { 1 } else { min_prompts };
+    let kind = work_kind(scan.prompts, scan.commits, first_bar);
     if kind != "candidate" {
         return Ok((kind, scan));
     }

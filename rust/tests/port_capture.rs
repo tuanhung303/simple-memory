@@ -2071,6 +2071,52 @@ fn omp_session_gets_one_card_with_the_repo_of_its_cwd() {
 }
 
 #[test]
+fn a_continued_omp_session_needs_only_one_new_prompt_for_its_first_card() {
+    let ask = |ts: &str, text: &str| {
+        json!({"type": "message", "timestamp": ts,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    };
+    for parent in [None, Some("continuationOf"), Some("parentSession")] {
+        let continued = parent.is_some();
+        let env = Env::new();
+        env.omp_config();
+        let mut rows = omp_rows(env.repo.to_str().unwrap(), 0);
+        rows.truncate(2); // the title and session rows; no commit
+        if let Some(key) = parent {
+            rows[1][key] = json!("01aaaaaa-4444-7444-8444-00000000000c");
+        }
+        // six prompts copied from the parent, dated before the session row: they count for nothing
+        for n in 0..6 {
+            rows.push(ask("2027-01-14T08:00:00.000Z", &format!("parent step {n}")));
+        }
+        rows.push(ask(OMP_TS, "one new ask"));
+        let log = env
+            .omp_root()
+            .join("-code-beta")
+            .join(format!("2027-01-15T07-00-00-000Z_{OMP_SID}.jsonl"));
+        write_rows(&log, &rows, now_epoch() - 3.0 * HOUR);
+        let (rc, out, err) = env.sm(&["import", "sessions"]);
+        assert_eq!(rc, 0, "{err}");
+        if !continued {
+            assert!(out.contains("light=1"), "{out}");
+            assert!(cards(&env.home).is_empty());
+            continue;
+        }
+        assert!(out.contains("carded=1"), "{out}");
+        let got = cards(&env.home);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].body.contains("owner prompts 1,"), "{}", got[0].body);
+        // one more prompt after that card is not enough for a second one
+        rows.push(ask("2027-01-15T09:00:00.000Z", "a follow-up"));
+        write_rows(&log, &rows, now_epoch() - 2.0 * HOUR);
+        let (rc, out, err) = env.sm(&["import", "sessions"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains("covered=1"), "{out}");
+        assert_eq!(cards(&env.home).len(), 1);
+    }
+}
+
+#[test]
 fn empty_or_missing_omp_root_turns_the_source_off() {
     let env = Env::new();
     env.omp_config();

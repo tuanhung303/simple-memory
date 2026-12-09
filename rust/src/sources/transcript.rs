@@ -138,6 +138,9 @@ pub struct SessionScan {
     /// conversation has no cwd, so its repo is the one these paths name most. Empty for a Claude
     /// Code transcript.
     pub tool_paths: Vec<String>,
+    /// The session continues an earlier one: an OMP handoff, resume or branch, whose session row
+    /// names its parent (`continuationOf` or `parentSession`).
+    pub continued: bool,
 }
 
 /// `value == "<s>"`: only a str equals a str.
@@ -1113,6 +1116,7 @@ mod tests {
                 ],
                 after: None,
                 tool_paths: vec![],
+                continued: false,
             }
         );
     }
