@@ -2116,6 +2116,215 @@ fn a_continued_omp_session_needs_only_one_new_prompt_for_its_first_card() {
     }
 }
 
+/// (source, title, body) of each live item, by source.
+fn live_items(home: &Path) -> Vec<(String, String, String, String)> {
+    let conn = common::open(home);
+    let mut stmt = conn
+        .prepare(
+            "SELECT source, title, body, id FROM items WHERE tags LIKE '%session-live%' \
+             ORDER BY source",
+        )
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+impl Env {
+    fn omp_log(&self) -> PathBuf {
+        self.omp_root()
+            .join("-code-beta")
+            .join(format!("2027-01-15T07-00-00-000Z_{OMP_SID}.jsonl"))
+    }
+}
+
+#[test]
+fn an_active_session_gets_a_live_item_that_its_card_replaces() {
+    let env = Env::new();
+    env.omp_config();
+    let cwd = env.repo.to_str().unwrap().to_string();
+    // in progress: written a minute ago, inside idle_minutes
+    write_rows(&env.omp_log(), &omp_rows(&cwd, 2), now_epoch() - 60.0);
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(
+        out.contains("active=1") && out.contains("carded=0"),
+        "{out}"
+    );
+    let live = live_items(&env.home);
+    assert_eq!(live.len(), 1, "{live:?}");
+    let (source, title, body, id) = &live[0];
+    assert_eq!(source, &format!("live:{OMP_SID}"));
+    assert_eq!(title, "In progress: step 0 of the beta work");
+    assert!(body.contains("Owner: step 1 of the beta work"), "{body}");
+    assert!(cards(&env.home).is_empty(), "a live item is not a card");
+    assert!(env.calls().is_empty(), "a live item needs no model call");
+
+    // more work: the one live item is rewritten in place, keeping its id for recall
+    write_rows(&env.omp_log(), &omp_rows(&cwd, 3), now_epoch() - 30.0);
+    env.sm(&["import", "sessions"]);
+    let again = live_items(&env.home);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(&again[0].3, id);
+    assert!(
+        again[0].2.contains("Owner: step 2 of the beta work"),
+        "{}",
+        again[0].2
+    );
+
+    // quiet: the session is judged, carded, and its live item goes; the live item covered nothing
+    write_rows(&env.omp_log(), &omp_rows(&cwd, 5), now_epoch() - 2.0 * HOUR);
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("carded=1"), "{out}");
+    assert!(live_items(&env.home).is_empty());
+    assert_eq!(cards(&env.home).len(), 1);
+}
+
+#[test]
+fn a_dry_run_or_live_off_writes_no_live_item() {
+    for (extra, args) in [
+        ("", &["import", "sessions", "--dry-run"][..]),
+        ("live = false\n", &["import", "sessions"][..]),
+    ] {
+        let env = Env::new();
+        env.write_config(
+            &format!("{extra}omp_root = \"{}\"", env.omp_root().display()),
+            "",
+            Some(&env.stub.join("claude")),
+        );
+        write_rows(
+            &env.omp_log(),
+            &omp_rows(env.repo.to_str().unwrap(), 2),
+            now_epoch() - 60.0,
+        );
+        let (rc, out, err) = env.sm(args);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains("active=1"), "{out}");
+        assert!(live_items(&env.home).is_empty(), "{extra:?}");
+    }
+}
+
+#[test]
+fn a_session_busy_past_max_active_hours_is_carded_while_in_progress() {
+    let env = Env::new();
+    env.omp_config();
+    write_rows(
+        &env.omp_log(),
+        &omp_rows(env.repo.to_str().unwrap(), 5),
+        now_epoch() - 60.0,
+    );
+    // first seen in progress four hours ago, past the default three
+    std::fs::write(
+        env.home.join("capture-state.json"),
+        format!(
+            "{{\"live:{OMP_SID}\": {{\"since\": {}}}}}",
+            now_epoch() - 4.0 * HOUR
+        ),
+    )
+    .unwrap();
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(
+        out.contains("active=0") && out.contains("carded=1"),
+        "{out}"
+    );
+    assert_eq!(cards(&env.home).len(), 1);
+    // the same file, still in progress: it was judged as it is, so no live item repeats the card
+    let (_, out, _) = env.sm(&["import", "sessions"]);
+    assert!(out.contains("active=1"), "{out}");
+    assert!(live_items(&env.home).is_empty());
+    // new work starts a new active spell, with a live item again
+    write_rows(
+        &env.omp_log(),
+        &omp_rows(env.repo.to_str().unwrap(), 6),
+        now_epoch() - 30.0,
+    );
+    let (_, out, _) = env.sm(&["import", "sessions"]);
+    assert!(out.contains("active=1"), "{out}");
+    assert_eq!(live_items(&env.home).len(), 1);
+}
+
+#[test]
+fn a_live_item_goes_when_its_transcript_does() {
+    let env = Env::new();
+    env.omp_config();
+    write_rows(
+        &env.omp_log(),
+        &omp_rows(env.repo.to_str().unwrap(), 2),
+        now_epoch() - 60.0,
+    );
+    env.sm(&["import", "sessions"]);
+    assert_eq!(live_items(&env.home).len(), 1);
+    std::fs::remove_file(env.omp_log()).unwrap();
+    let (rc, _, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(live_items(&env.home).is_empty());
+    let state = std::fs::read_to_string(env.home.join("capture-state.json")).unwrap();
+    assert!(!state.contains("live:"), "{state}");
+}
+
+#[test]
+fn a_session_the_cap_stops_short_of_keeps_its_live_item() {
+    let env = Env::new();
+    let root = env.omp_root();
+    env.write_config(
+        &format!("max_per_run = 1\nomp_root = \"{}\"", root.display()),
+        "",
+        Some(&env.stub.join("claude")),
+    );
+    let cwd = env.repo.to_str().unwrap().to_string();
+    let (a, b) = (
+        "01aaaaaa-4444-7444-8444-0000000000a1",
+        "01aaaaaa-4444-7444-8444-0000000000b2",
+    );
+    let log = |sid: &str| {
+        root.join("-code-beta")
+            .join(format!("2027-01-15T07-00-00-000Z_{sid}.jsonl"))
+    };
+    // both in progress; a is newer, so the pass reaches it first
+    write_rows(&log(a), &omp_rows(&cwd, 5), now_epoch() - 60.0);
+    write_rows(&log(b), &omp_rows(&cwd, 2), now_epoch() - 120.0);
+    env.sm(&["import", "sessions"]);
+    assert_eq!(live_items(&env.home).len(), 2);
+    // a has been busy for four hours: it is carded, which fills max_per_run before b is reached
+    let path = env.home.join("capture-state.json");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    state[format!("live:{a}")]["since"] = json!(now_epoch() - 4.0 * HOUR);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("carded=1"), "{out}");
+    let live: Vec<String> = live_items(&env.home).into_iter().map(|l| l.0).collect();
+    assert_eq!(live, [format!("live:{b}")]);
+    let state = std::fs::read_to_string(&path).unwrap();
+    assert!(state.contains(&format!("live:{b}")), "{state}");
+}
+
+#[test]
+fn sms_own_card_calls_get_no_live_item() {
+    let env = Env::new();
+    env.omp_config();
+    let cwd = env.repo.to_str().unwrap().to_string();
+    // a live item from before: the next pass over a card call removes it
+    write_rows(&env.omp_log(), &omp_rows(&cwd, 1), now_epoch() - 90.0);
+    env.sm(&["import", "sessions"]);
+    assert_eq!(live_items(&env.home).len(), 1);
+    let mut rows = omp_rows(&cwd, 0);
+    rows.truncate(2);
+    rows.push(omp_msg(
+        "user",
+        json!([{"type": "text", "text": "/plan You write a session card for a memory store. \
+            The input is an excerpt of one session."}]),
+    ));
+    write_rows(&env.omp_log(), &rows, now_epoch() - 60.0);
+    let (rc, out, err) = env.sm(&["import", "sessions"]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains("active=1"), "{out}");
+    assert!(live_items(&env.home).is_empty());
+}
+
 #[test]
 fn empty_or_missing_omp_root_turns_the_source_off() {
     let env = Env::new();

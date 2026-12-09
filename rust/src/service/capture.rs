@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use regex::Regex;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
@@ -20,6 +20,7 @@ use crate::core::path::{
     ensure_dir, expand_tilde, file_name_str, fs_path, glob_pattern, path_mtime, path_stem,
     read_text_strict,
 };
+use crate::core::redact::redact_text;
 use crate::core::refs::{RefsArg, RepoRoots, item_refs, merge_refs};
 use crate::core::text::{char_slice, check_utf8, format_float, quote_str, splitlines};
 use crate::error::{Base, SmError};
@@ -29,13 +30,18 @@ use crate::service::import_::{
 use crate::sources::agy::{self, conversation_id, dispatched_ids, scan_agy};
 use crate::sources::omp::{self, scan_omp};
 use crate::sources::transcript::{SessionScan, lanes_put_until, scan_transcript};
-use crate::store::connect::connect;
+use crate::store::connect::{connect, transaction};
 use crate::store::items::{file_backed, put_items_batch};
 
 pub const STATE_FILE: &str = "capture-state.json";
 const MAX_TITLE_CHARS: isize = 160;
 const MAX_BULLETS: usize = 6;
 const MAX_PLAIN_LINES: usize = 20;
+/// The source of a live item, followed by its session id.
+pub const LIVE_PREFIX: &str = "live:";
+/// The most dialogue a live item keeps, from the end, and the most of one message.
+const LIVE_CHARS: usize = 4000;
+const LIVE_MESSAGE_CHARS: isize = 600;
 static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         .expect("a valid pattern")
@@ -545,8 +551,12 @@ fn covering_ids(conn: &Connection) -> Result<(Covers, Covers), SmError> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (source, evidence, as_of) in rows {
-        let until = cover_until(&as_of.unwrap_or_default())?;
         let source = source.unwrap_or_default();
+        // a live item stands in for its session only until the card: it covers nothing
+        if source.starts_with(LIVE_PREFIX) {
+            continue;
+        }
+        let until = cover_until(&as_of.unwrap_or_default())?;
         if file_backed(&source) {
             for t in hex8_tokens(&source) {
                 add_cover(&mut hex8, t, until);
@@ -798,6 +808,156 @@ pub fn build_card(
     .post_init())
 }
 
+/// The live item of a session still in progress: its latest turns as they are, with no model
+/// call, so a search finds the work before the session is quiet enough for its card.
+pub fn live_item(
+    scan: &SessionScan,
+    repo: &str,
+    transcript: &Path,
+    mtime: f64,
+) -> Result<Item, SmError> {
+    let mut tail: Vec<String> = Vec::new();
+    let mut used = 0;
+    for turn in scan.dialogue.iter().rev() {
+        // redacted whole before the cut, so no secret is stored in part
+        let turn = redact_text(turn, None, None);
+        let turn = char_slice(&turn, None, Some(LIVE_MESSAGE_CHARS)).to_string();
+        used += turn.len();
+        if used > LIVE_CHARS && !tail.is_empty() {
+            break;
+        }
+        tail.push(turn);
+    }
+    tail.reverse();
+    let mut lines = vec![
+        "Still in progress. The latest turns as written; the session card replaces this once \
+         the session is quiet."
+            .to_string(),
+        String::new(),
+    ];
+    lines.push(tail.join("\n\n"));
+    let title = format!("In progress: {}", plain_card(scan).0);
+    Ok(Item {
+        tags: "session-live".into(),
+        source: format!("{LIVE_PREFIX}{}", scan.session_id),
+        ..build_card(scan, repo, transcript, mtime, &title, &lines)?
+    })
+}
+
+/// Delete every live item, and its state entry, whose session is not in `keep`: the sessions in
+/// progress this pass and those `max_per_run` stopped the pass before. The rest were judged, or
+/// their transcript is gone or aged out.
+fn sweep_live(
+    conn: &Connection,
+    state: &mut Map<String, Value>,
+    keep: &HashSet<String>,
+) -> Result<(), SmError> {
+    let sources: Vec<String> = conn
+        .prepare("SELECT source FROM items WHERE source LIKE 'live:%'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for source in sources {
+        if !keep.contains(&source[LIVE_PREFIX.len()..]) {
+            conn.execute("DELETE FROM items WHERE source = ?", [&source])?;
+        }
+    }
+    state.retain(|k, _| {
+        k.strip_prefix(LIVE_PREFIX)
+            .is_none_or(|sid| keep.contains(sid))
+    });
+    Ok(())
+}
+
+/// The state entry of `sid`'s live item: the file size and time it was written from, and when
+/// the session was first seen in progress (the start of its active period).
+fn live_entry<'a>(state: &'a Map<String, Value>, sid: &str) -> Option<&'a Value> {
+    state.get(&format!("{LIVE_PREFIX}{sid}"))
+}
+
+fn live_set(state: &mut Map<String, Value>, sid: &str, size: u64, mtime: f64, since: f64) {
+    state.insert(
+        format!("{LIVE_PREFIX}{sid}"),
+        json!({"size": size, "mtime": mtime, "since": since}),
+    );
+}
+
+/// The repo a session's card or live item goes to; "" when nothing names one.
+fn session_repo(
+    origin: Origin,
+    scan: &SessionScan,
+    path: &Path,
+    aliases: &Aliases,
+    roots: &[String],
+    repo_roots: &RepoRoots,
+) -> Result<String, SmError> {
+    Ok(match origin {
+        Origin::Claude => {
+            let parent_name = path.parent().map(file_name_str).unwrap_or("");
+            card_repo(scan, parent_name, aliases, roots)?
+        }
+        Origin::Agy => agy_repo(scan, aliases, repo_roots),
+        Origin::Omp => card_repo(scan, "", aliases, roots)?,
+    })
+}
+
+/// The opening sentence of `CARD_RULES`, which starts every card call's prompt.
+fn card_rules_head() -> &'static str {
+    CARD_RULES
+        .split_once(". ")
+        .map_or(CARD_RULES, |(head, _)| head)
+}
+
+/// Replace `sid`'s live item with one read from its transcript now. A session with no owner prompt
+/// yet, or no repo, gets none; a file cut inside a character waits for its next change.
+fn write_live(
+    conn: &Connection,
+    origin: Origin,
+    sid: &str,
+    path: &Path,
+    chars: i64,
+    mtime: f64,
+    repo_of: impl FnOnce(&SessionScan) -> Result<String, SmError>,
+) -> Result<(), SmError> {
+    let scan = match origin.scan(path, chars, None) {
+        Err(e) if e.python_name() == "UnicodeDecodeError" => return Ok(()),
+        r => r?,
+    };
+    let source = format!("{LIVE_PREFIX}{sid}");
+    // sm's own card call through agy is a session too: it holds nothing of the owner's work
+    let repo = if scan.prompts == 0 || scan.first_prompt.contains(card_rules_head()) {
+        String::new()
+    } else {
+        repo_of(&scan)?
+    };
+    if repo.is_empty() {
+        conn.execute("DELETE FROM items WHERE source = ?", [&source])?;
+        return Ok(());
+    }
+    let mut item = live_item(&scan, &repo, path, mtime)?;
+    // one swap, and the same id throughout: recall remembers what it injected by id
+    transaction(conn, None, |conn| {
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT id FROM items WHERE source = ? LIMIT 1",
+                [&source],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = old {
+            item.id = id;
+        }
+        conn.execute("DELETE FROM items WHERE source = ?", [&source])?;
+        let failed = put_items_batch(conn, std::slice::from_ref(&item), false)?.5;
+        match failed.first() {
+            Some(first) => Err(SmError::runtime(format!(
+                "live item for {sid} not stored: {first}"
+            ))),
+            None => Ok(()),
+        }
+    })
+}
+
+/// "headless" (no owner prompt), "light" (under `min_prompts` and no commit) or "candidate".
 fn work_kind(prompts: i64, commits: i64, min_prompts: i64) -> &'static str {
     if prompts == 0 {
         "headless"
@@ -936,6 +1096,13 @@ pub fn capture_sessions_val(
         None => Some(int_of_val(cfg_get_val(cap_cfg, "max_per_run")?)?),
     };
     let min_prompts = int_of_val(cfg_get_val(cap_cfg, "min_prompts")?)?;
+    // live items for sessions in progress; a session busy past `max_active_hours` (0: never) is
+    // judged as a quiet one would be, so a session that never pauses still gets its card
+    let live = toml_get_attr(cap_cfg, "live")?.is_none_or(toml_truthy);
+    let max_active = match toml_get_attr(cap_cfg, "max_active_hours")? {
+        Some(v) => float_of_val(v)? * 3600.0,
+        None => 3.0 * 3600.0,
+    };
     let al: Aliases = get_or_empty(cfg, "repo_aliases")
         .map(|_| aliases_val(cfg))
         .unwrap_or_default();
@@ -971,6 +1138,7 @@ pub fn capture_sessions_val(
     let conn = connect(&db_path_for(Some(&home_str))?.to_string_lossy(), None)?;
     let body = (|| -> Result<(), SmError> {
         let (hex8, full) = covering_ids(&conn)?;
+        let mut in_progress: HashSet<String> = HashSet::new();
         let mut transcripts: Vec<(f64, u64, PathBuf, Origin)> = Vec::new();
         let claude = glob_pattern(&root, "*/*.jsonl")?
             .into_iter()
@@ -1004,30 +1172,77 @@ pub fn capture_sessions_val(
                         .cmp(a.2.to_string_lossy().split('/'))
                 })
         });
+        // the sessions this pass does not reach once `max_per_run` stops it keep their live items
+        let mut unreached: HashSet<String> =
+            transcripts.iter().map(|t| t.3.session_id(&t.2)).collect();
         for (mt, size, path, origin) in transcripts {
             if cap.is_some_and(|c| counts["candidates"] >= c) {
                 break;
             }
             let sid = origin.session_id(&path);
+            unreached.remove(&sid);
+            let chars = int_of_val(cfg_get_val(cap_cfg, "dialogue_chars")?)?;
+            let headless_run = origin == Origin::Agy && dispatched.contains(&sid);
+            let judged = match state.get(&sid) {
+                Some(seen) => {
+                    json_truthy(seen)
+                        && num_eq(json_get_attr(seen, "size")?, size as f64)
+                        && num_eq(json_get_attr(seen, "mtime")?, mt)
+                }
+                None => false,
+            };
             if mt > newest {
-                counts["active"] += 1;
-                continue;
+                let entry = live_entry(&state, &sid);
+                let since = match entry
+                    .map(|e| json_get_attr(e, "since"))
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(v) => v.as_f64().ok_or_else(|| {
+                        SmError::from_python(
+                            "TypeError",
+                            format!("live state of {sid}: since is not a number"),
+                        )
+                    })?,
+                    None => clock,
+                };
+                if max_active <= 0.0 || clock - since < max_active {
+                    counts["active"] += 1;
+                    // this very file was judged already (at the deadline): its card holds it all
+                    if judged {
+                        continue;
+                    }
+                    in_progress.insert(sid.clone());
+                    let fresh = entry.is_some_and(|e| {
+                        num_eq(e.get("size"), size as f64) && num_eq(e.get("mtime"), mt)
+                    });
+                    if !dry_run && !fresh {
+                        // best effort: a live item that fails must not hold up the cards
+                        if live && !headless_run {
+                            let wrote = write_live(&conn, origin, &sid, &path, chars, mt, |scan| {
+                                session_repo(origin, scan, &path, &al, &roots, &repo_roots)
+                            });
+                            if let Err(e) = wrote {
+                                eprintln!("sm: live item for session {sid} skipped: {e}");
+                            }
+                        }
+                        live_set(&mut state, &sid, size, mt, since);
+                    }
+                    continue;
+                }
+                // busy past `max_active_hours`: judged below as a quiet session is
             }
-            if let Some(seen) = state.get(&sid)
-                && json_truthy(seen)
-                && num_eq(json_get_attr(seen, "size")?, size as f64)
-                && num_eq(json_get_attr(seen, "mtime")?, mt)
-            {
+            if judged {
                 counts["unchanged"] += 1;
                 continue;
             }
-            if origin == Origin::Agy && dispatched.contains(&sid) {
+            // a dispatched run reports to the Claude session that started it, which gets the card
+            if headless_run {
                 counts["headless"] += 1;
                 state_set(&mut state, &sid, &path, size, mt, "headless");
                 continue;
             }
             counts["scanned"] += 1;
-            let chars = int_of_val(cfg_get_val(cap_cfg, "dialogue_chars")?)?;
             let read = origin
                 .scan(&path, chars, None)
                 .and_then(|scan| decide(scan, origin, &path, min_prompts, &hex8, &full, chars));
@@ -1041,14 +1256,7 @@ pub fn capture_sessions_val(
             };
             let mut repo = String::new();
             if decision == "candidate" {
-                repo = match origin {
-                    Origin::Claude => {
-                        let parent_name = path.parent().map(file_name_str).unwrap_or("");
-                        card_repo(&scan, parent_name, &al, &roots)?
-                    }
-                    Origin::Agy => agy_repo(&scan, &al, &repo_roots),
-                    Origin::Omp => card_repo(&scan, "", &al, &roots)?,
-                };
+                repo = session_repo(origin, &scan, &path, &al, &roots, &repo_roots)?;
                 if repo.is_empty() {
                     decision = "unmapped";
                 }
@@ -1099,6 +1307,10 @@ pub fn capture_sessions_val(
             }
             counts["carded"] += 1;
             state_set(&mut state, &sid, &path, size, mt, "carded");
+        }
+        if !dry_run {
+            in_progress.extend(unreached);
+            sweep_live(&conn, &mut state, &in_progress)?;
         }
         Ok(())
     })();
@@ -1214,6 +1426,32 @@ mod tests {
         let (t, b) = parse_card(&text).unwrap();
         assert_eq!(t.chars().count(), 160);
         assert_eq!(b.len(), 6);
+    }
+
+    #[test]
+    fn card_rules_head_is_the_first_sentence() {
+        assert_eq!(
+            card_rules_head(),
+            "You write a session card for a memory store"
+        );
+    }
+
+    #[test]
+    fn a_live_item_redacts_a_secret_before_cutting_a_turn() {
+        // the key straddles the per-turn cut: cut first, its prefix would slip past redaction
+        let turn = format!(
+            "Owner: {} AKIAABCDEFGHIJKLMNOP and more",
+            "word ".repeat(117)
+        );
+        let scan = SessionScan {
+            session_id: "s".into(),
+            prompts: 1,
+            first_prompt: "ask".into(),
+            dialogue: vec![turn],
+            ..Default::default()
+        };
+        let item = live_item(&scan, "r", Path::new("/x/s.jsonl"), 0.0).unwrap();
+        assert!(!item.body.contains("AKIA"), "{}", item.body);
     }
 
     #[test]

@@ -90,6 +90,9 @@ pub fn defaults_value() -> toml::Value {
                 ("since_days", int(14)),
                 ("min_prompts", int(5)),
                 ("max_per_run", int(5)),
+                // live items for sessions in progress; a busy session is carded after this long
+                ("live", toml::Value::Boolean(true)),
+                ("max_active_hours", toml::Value::Integer(3)),
                 ("model", tstr("haiku")),
                 ("timeout", float(120.0)),
                 ("dialogue_chars", int(30000)),

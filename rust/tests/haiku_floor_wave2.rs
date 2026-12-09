@@ -662,6 +662,39 @@ fn min_idf_zero_disables_floor_via_fast_path() {
     assert_eq!(ctx.lines().skip(1).count(), 4, "{ctx}");
 }
 
+#[test]
+fn a_session_never_gets_its_own_live_item_back() {
+    let (d, home) = scratch();
+    let repo = init_git_repo(d.path(), "anvil");
+    let conn = open(&home);
+    for sid in ["sess-own", "sess-other"] {
+        let mut it = Item::bare(
+            &format!("m_{}", sid.replace('-', "_")),
+            "anvil",
+            "episode",
+            &format!("In progress: zephyr work in {sid}"),
+            &format!("Owner: zephyr tuning for {sid}"),
+            "derived",
+        );
+        it.source = format!("live:{sid}");
+        it.tags = "session-live".into();
+        it.as_of = TS.to_string();
+        put_item(&conn, &it.post_init(), None).unwrap();
+    }
+    write_cfg(&home, "[prompt_hook]\nlimit = 4\nmin_idf = 0\n");
+    let res = run_ok(
+        &home,
+        "how is the zephyr work going",
+        &repo,
+        "sess-own",
+        "zephyr",
+    )
+    .unwrap()
+    .unwrap();
+    let ids: Vec<&str> = res.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["m_sess_other"]);
+}
+
 // ---------------------------------------------------------------- 5. Exact ref_hits bypass
 
 #[test]
