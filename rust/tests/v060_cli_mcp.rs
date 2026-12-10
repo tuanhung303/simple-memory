@@ -459,6 +459,98 @@ fn stats_separates_retired_from_superseded_in_text_and_json() {
 }
 
 #[test]
+fn update_uses_pnpm_add_for_pnpm_installs() {
+    let fx = Fx::new();
+    let bin_dir = fx.root().join("stub-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let npm_log = fx.root().join("npm.log");
+    let pnpm_log = fx.root().join("pnpm.log");
+    let stub_path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    write_exec(
+        &bin_dir.join("curl"),
+        "#!/bin/sh\n\
+         printf '%s' \"$STUB_CURL_BODY\"\n",
+    );
+    write_exec(
+        &bin_dir.join("npm"),
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$STUB_NPM_LOG\"\n",
+    );
+    write_exec(
+        &bin_dir.join("pnpm"),
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> \"$STUB_PNPM_LOG\"\n\
+         if [ \"${STUB_PNPM_RC:-0}\" != \"0\" ]; then\n\
+           printf '%s\\n' \"ERR_PNPM_FETCH_404\" >&2\n\
+           exit \"$STUB_PNPM_RC\"\n\
+         fi\n\
+         printf 'Done\\n'\n",
+    );
+
+    let url = "https://example.invalid/simple-memory/latest";
+    let npm_log_s = npm_log.to_str().unwrap();
+    let pnpm_log_s = pnpm_log.to_str().unwrap();
+
+    let (code, out, err) = fx.sm_env(
+        &["update", "--check"],
+        &[
+            ("PATH", &stub_path),
+            ("SM_UPDATE_CHECK_URL", url),
+            ("SM_INSTALL_METHOD", "pnpm"),
+            ("STUB_NPM_LOG", npm_log_s),
+            ("STUB_PNPM_LOG", pnpm_log_s),
+            ("STUB_CURL_BODY", r#"{"version":"0.10.0"}"#),
+        ],
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("run: sm update  (or: pnpm add -g simple-memory@0.10.0)"),
+        "{out}"
+    );
+    assert!(!npm_log.exists());
+    assert!(!pnpm_log.exists());
+
+    let (code, out, err) = fx.sm_env(
+        &["update"],
+        &[
+            ("PATH", &stub_path),
+            ("SM_UPDATE_CHECK_URL", url),
+            ("SM_INSTALL_METHOD", "pnpm"),
+            ("STUB_NPM_LOG", npm_log_s),
+            ("STUB_PNPM_LOG", pnpm_log_s),
+            ("STUB_CURL_BODY", r#"{"version":"0.10.0"}"#),
+        ],
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("updating via pnpm add -g simple-memory@0.10.0..."),
+        "{out}"
+    );
+    assert!(out.contains("updated simple-memory to 0.10.0"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&pnpm_log).unwrap(),
+        "add -g simple-memory@0.10.0\n"
+    );
+    assert!(!npm_log.exists());
+
+    let (code, _, err) = fx.sm_env(
+        &["update"],
+        &[
+            ("PATH", &stub_path),
+            ("SM_UPDATE_CHECK_URL", url),
+            ("SM_INSTALL_METHOD", "pnpm"),
+            ("STUB_NPM_LOG", npm_log_s),
+            ("STUB_PNPM_LOG", pnpm_log_s),
+            ("STUB_PNPM_RC", "1"),
+            ("STUB_CURL_BODY", r#"{"version":"0.10.0"}"#),
+        ],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("sm update: pnpm add failed"), "{err}");
+    assert!(!npm_log.exists());
+}
+
+#[test]
 fn update_uses_curl_and_npm_stubs_writes_cache_and_handles_offline() {
     let fx = Fx::new();
     let bin_dir = fx.root().join("stub-bin");
@@ -565,10 +657,10 @@ fn update_uses_curl_and_npm_stubs_writes_cache_and_handles_offline() {
         ],
     );
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.contains("npm install -g simple-memory@latest"), "{out}");
+    assert!(out.contains("npm install -g simple-memory@0.10.0"), "{out}");
     assert!(!npm_log.exists());
 
-    // 4. Newer release (0.10.0), SM_INSTALL_METHOD=npm without --check: executes npm install -g simple-memory@latest.
+    // 4. Newer release (0.10.0), SM_INSTALL_METHOD=npm without --check: executes npm install -g simple-memory@0.10.0.
     let (code, out, err) = fx.sm_env(
         &["update"],
         &[
@@ -584,7 +676,7 @@ fn update_uses_curl_and_npm_stubs_writes_cache_and_handles_offline() {
     assert!(out.contains("updated simple-memory to 0.10.0"), "{out}");
     assert_eq!(
         std::fs::read_to_string(&npm_log).unwrap(),
-        "install -g simple-memory@latest\n"
+        "install -g simple-memory@0.10.0\n"
     );
 
     // 5. Failing npm install exits 1 with clean error.

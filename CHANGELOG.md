@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `sm update` upgrades a pnpm install with `pnpm add -g`. An npm install still runs `npm install -g`.
+- `sm update` installs the exact version it found, such as `simple-memory@0.10.0`, not `simple-memory@latest`, since pnpm 12 resolves `@latest` to an older release until the newest one is older than its `minimumReleaseAge` (about a day).
+- The update notice the npm wrapper prints says only `Run: sm update`, which picks npm or pnpm. It no longer suggests `npm install -g simple-memory@latest`, which gave a pnpm user a second copy under npm.
+
 ## 0.9.0
 
 ### Added

@@ -295,6 +295,7 @@ PY
         "$repo/npm/simple-memory/bin/sm.js" \
         "$repo/npm/simple-memory/lib/platform.js" \
         "$repo/npm/simple-memory/lib/update.js" \
+        "$repo/npm/simple-memory/lib/install-method.js" \
         "$repo/npm/simple-memory/scripts/postinstall.js" \
         "$repo/npm/simple-memory/scripts/check-update.js"
     do
@@ -331,6 +332,7 @@ EOF
     chmod 0755 "$main_dir/bin/sm.js"
     cp "$repo/npm/simple-memory/lib/platform.js" "$main_dir/lib/platform.js"
     cp "$repo/npm/simple-memory/lib/update.js" "$main_dir/lib/update.js"
+    cp "$repo/npm/simple-memory/lib/install-method.js" "$main_dir/lib/install-method.js"
     cp "$repo/npm/simple-memory/scripts/postinstall.js" "$main_dir/scripts/postinstall.js"
     cp "$repo/npm/simple-memory/scripts/check-update.js" "$main_dir/scripts/check-update.js"
     cp "$repo/LICENSE" "$main_dir/LICENSE"
@@ -399,6 +401,7 @@ MAIN_REQUIRED = {
     "package/bin/sm.js",
     "package/lib/platform.js",
     "package/lib/update.js",
+    "package/lib/install-method.js",
     "package/scripts/postinstall.js",
     "package/scripts/check-update.js",
     "package/LICENSE",

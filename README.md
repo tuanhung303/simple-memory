@@ -23,10 +23,10 @@ Store verified facts and architectural decisions from the shell with no embeddin
 
 ## Install
 
-Install globally via npm (Node.js 18+) and initialize `~/.simple-memory/`:
+Install globally with npm or pnpm (Node.js 18+) and initialize `~/.simple-memory/`:
 
 ```sh
-npm install -g simple-memory
+npm install -g simple-memory    # or: pnpm add -g simple-memory
 sm init
 ```
 
@@ -38,7 +38,7 @@ npx simple-memory --help
 
 Prebuilt native Rust binaries ship through npm optional dependencies for macOS (`arm64` via `simple-memory-darwin-arm64`, `x64` via `simple-memory-darwin-x64`). On Linux (`x64` and `arm64`), `postinstall` falls back to GitHub Release tarballs when published; otherwise install from source with `./scripts/install.sh` below.
 
-Install globally with `npm install -g simple-memory` (not `npx`) before running `sm hooks print`, so hook and MCP configs point to a stable path. Make sure `node` is on the `PATH` seen by your hook and MCP hosts, or install the standalone native binary via `./scripts/install.sh` for minimal-`PATH` GUI hosts.
+Install globally with `npm install -g simple-memory` or `pnpm add -g simple-memory` (not `npx`) before running `sm hooks print`, so hook and MCP configs point to a stable path. Make sure `node` is on the `PATH` seen by your hook and MCP hosts, or install the standalone native binary via `./scripts/install.sh` for minimal-`PATH` GUI hosts.
 
 ### Upgrading
 
@@ -46,7 +46,7 @@ Check for a newer release or upgrade with `sm update`:
 
 ```sh
 sm update --check   # check npm for a newer version and refresh the local cache
-sm update           # run npm install -g simple-memory@latest for npm installs, or print the source-upgrade command
+sm update           # upgrade an npm install (npm install -g) or a pnpm install (pnpm add -g), or print the source-upgrade command
 ```
 
 The first command after an update that opens the store (`sm stats` does) moves `memory.db` to the new schema (version 3 now); the released 0.6.0 still reads and writes it. Copy `memory.db` first if you want the old file. The first catch-up can also store a new version of an imported file in two cases: an older build stored it with a secret in clear, or it is a task log with a one-key list line such as `- pool: 16`, which 0.6.0 stored as `{'pool': 16}` and this build stores as `pool: 16`. `inserted` counts each one; the old version stays as a superseded item (a secret included), and the next catch-up stores nothing.
@@ -256,7 +256,7 @@ Modules follow a downward architecture (`cli` -> `service` -> `store` / `sources
 | `sm hook prompt [--agy]` | Harness hook reading prompt JSON on stdin |
 | `sm hooks print claude-code\|agy\|mcp` | Print harness configuration JSON to stdout |
 | `sm mcp` | Run JSON-RPC 2.0 MCP server on stdio |
-| `sm update [--check]` | Check npm for a newer release and upgrade npm installs (or print the source-upgrade command) |
+| `sm update [--check]` | Check npm for a newer release and upgrade npm or pnpm installs (or print the source-upgrade command) |
 | `sm --version`, `sm -v` | Print installed binary version |
 
 </details>

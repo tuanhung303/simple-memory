@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { resolveBinary } = require("../lib/platform");
 const { maybeNotifyAndRefresh } = require("../lib/update");
+const { detectInstallMethod } = require("../lib/install-method");
 const { version: PACKAGE_VERSION, repository } = require("../package.json");
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -33,7 +34,7 @@ if (!resolved.ok) {
 const argv = process.argv.slice(2);
 const child = spawn(resolved.path, argv, {
   stdio: "inherit",
-  env: { ...process.env, SM_INSTALL_METHOD: "npm" },
+  env: { ...process.env, SM_INSTALL_METHOD: detectInstallMethod(path.resolve(__dirname, "..")) },
 });
 
 const handlers = new Map();

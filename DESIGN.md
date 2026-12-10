@@ -93,14 +93,14 @@ rust/
 │   └── config.rs                defaults, TOML merge/comment serializer, [scopes], repo resolution
 └── tests/                       unit + CLI integration tests + fixtures/
 npm/
-├── simple-memory/               Node 18+ launcher (bin/sm.js), target resolver (lib/platform.js), update check (lib/update.js, scripts/check-update.js), postinstall fallback
+├── simple-memory/               Node 18+ launcher (bin/sm.js), target resolver (lib/platform.js), install method (lib/install-method.js), update check (lib/update.js, scripts/check-update.js), postinstall fallback
 ├── platforms/<os>-<arch>/       optional-dependency native binary packages (darwin-arm64, darwin-x64, linux-*)
 └── test/                        wrapper, update check, postinstall, and staging tests (npm_wrapper.test.mjs)
 ```
 
 Dependencies flow downward (`cli` -> `service` -> `store`/`sources`/`config` -> `core`; all layers may use `clock`, `error`) with three small helper exceptions (`rust/src/config.rs` -> `service::capture`, `rust/src/config.rs` -> `service::query::LOCAL_TAU`, `rust/src/config.rs` -> `sources::iterate`); `stands_as_word` lives in `rust/src/core/terms.rs` so `rust/src/store/connect.rs` (`sm_word`) and `rust/src/service/recall.rs` both call into `core`. Explicit `#[cfg(test)]` gates keep test helpers out of release binaries.
 
-The npm wrapper (`npm/simple-memory/bin/sm.js`) sets `SM_INSTALL_METHOD=npm` in the child environment so `sm update` detects npm installs, forwards stdout directly (`stdio: "inherit"`), and after a normal child exit (`!signal`) calls `npm/simple-memory/lib/update.js` (`maybeNotifyAndRefresh`). On interactive TTY stderr (skipping non-TTY streams, `CI`, `SM_NO_UPDATE_CHECK=1`, `mcp`, `hook`, `hooks`, `update`, `--format json`, `--version`/`-v`, and `--help`/`-h`), it reads `$SIMPLE_MEMORY_HOME/update-check.json` (fallback `~/.simple-memory/update-check.json`), writes a one-line notice to stderr when a newer `major.minor.patch` version is cached, and spawns detached `unref()`'d `npm/simple-memory/scripts/check-update.js` whenever the cache is missing or at least 24 hours old (3-second timeout, atomic temp-file rename write, silent exit 0 on any network or filesystem error).
+The npm wrapper (`npm/simple-memory/bin/sm.js`) sets `SM_INSTALL_METHOD` in the child environment to `pnpm` when the package's real path is in a pnpm store (`lib/install-method.js`) and to `npm` otherwise, so `sm update` runs `pnpm add -g` or `npm install -g` to match the install, forwards stdout directly (`stdio: "inherit"`), and after a normal child exit (`!signal`) calls `npm/simple-memory/lib/update.js` (`maybeNotifyAndRefresh`). On interactive TTY stderr (skipping non-TTY streams, `CI`, `SM_NO_UPDATE_CHECK=1`, `mcp`, `hook`, `hooks`, `update`, `--format json`, `--version`/`-v`, and `--help`/`-h`), it reads `$SIMPLE_MEMORY_HOME/update-check.json` (fallback `~/.simple-memory/update-check.json`), writes a one-line notice to stderr when a newer `major.minor.patch` version is cached, and spawns detached `unref()`'d `npm/simple-memory/scripts/check-update.js` whenever the cache is missing or at least 24 hours old (3-second timeout, atomic temp-file rename write, silent exit 0 on any network or filesystem error).
 
 ## Verification suite
 

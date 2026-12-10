@@ -39,6 +39,8 @@ const {
   maybeNotifyAndRefresh,
 } = require("../simple-memory/lib/update.js");
 
+const { detectInstallMethod } = require("../simple-memory/lib/install-method.js");
+
 const {
   parseSha256Sums,
   readStreamWithLimit,
@@ -735,7 +737,7 @@ process.stdout.write(JSON.stringify({
         assert.deepEqual(JSON.parse(ttyRun.stdout), { installMethod: "npm", argv: ["list"] });
         assert.equal(
           ttyRun.stderr,
-          `Update available: ${PKG_VERSION} -> 0.10.0. Run: sm update (or npm install -g simple-memory@latest; disable: SM_NO_UPDATE_CHECK=1)\n`
+          `Update available: ${PKG_VERSION} -> 0.10.0. Run: sm update (disable: SM_NO_UPDATE_CHECK=1)\n`
         );
         assert.equal(reqs.length, 0);
 
@@ -793,13 +795,101 @@ process.stdout.write(JSON.stringify({
         assert.equal(secondTty.status, 0);
         assert.equal(
           secondTty.stderr,
-          `Update available: ${PKG_VERSION} -> 0.10.1. Run: sm update (or npm install -g simple-memory@latest; disable: SM_NO_UPDATE_CHECK=1)\n`
+          `Update available: ${PKG_VERSION} -> 0.10.1. Run: sm update (disable: SM_NO_UPDATE_CHECK=1)\n`
         );
         assert.equal(reqs.length, 1);
       });
     } finally {
       await srv.close();
     }
+  });
+});
+
+describe("lib/install-method.js", () => {
+  const givenPath = (p) => p;
+
+  it("reads pnpm store and .pnpm layouts and defaults to npm", () => {
+    assert.equal(
+      detectInstallMethod(
+        "/Users/me/Library/pnpm/store/v11/links/@/simple-memory/0.6.0/abc/node_modules/simple-memory",
+        givenPath
+      ),
+      "pnpm"
+    );
+    assert.equal(
+      detectInstallMethod(
+        "/home/me/.local/share/pnpm/global/5/node_modules/.pnpm/simple-memory@0.8.0/node_modules/simple-memory",
+        givenPath
+      ),
+      "pnpm"
+    );
+    assert.equal(
+      detectInstallMethod(
+        "/opt/pnpmhome/store/v11/links/@/simple-memory/0.9.0/abc/node_modules/simple-memory",
+        givenPath
+      ),
+      "pnpm"
+    );
+    assert.equal(
+      detectInstallMethod(
+        "/mnt/data/.pnpm-store/v11/links/@/simple-memory/0.9.0/abc/node_modules/simple-memory",
+        givenPath
+      ),
+      "pnpm"
+    );
+    assert.equal(detectInstallMethod("/opt/homebrew/lib/node_modules/simple-memory", givenPath), "npm");
+    assert.equal(detectInstallMethod("/Users/me/pnpm/simple-memory/npm/simple-memory", givenPath), "npm");
+    assert.equal(detectInstallMethod("/srv/store/v2/lib/node_modules/simple-memory", givenPath), "npm");
+  });
+
+  it("follows a global symlink to the real package path", () => {
+    const link = "/Users/me/Library/pnpm/global/v11/hash/node_modules/simple-memory";
+    const real =
+      "/Users/me/Library/pnpm/store/v11/links/@/simple-memory/0.6.0/abc/node_modules/simple-memory";
+    assert.equal(detectInstallMethod(link, (p) => (p === link ? real : p)), "pnpm");
+  });
+
+  it("falls back to npm when the path cannot be resolved", () => {
+    assert.equal(
+      detectInstallMethod("/opt/homebrew/lib/node_modules/simple-memory", () => {
+        throw new Error("ENOENT");
+      }),
+      "npm"
+    );
+  });
+
+  it("launcher passes SM_INSTALL_METHOD=pnpm when it runs from a pnpm store path", () => {
+    withTempDir((dir) => {
+      const pkgDir = path.join(
+        dir,
+        "Library",
+        "pnpm",
+        "store",
+        "v11",
+        "links",
+        "simple-memory",
+        "0.8.0",
+        "abc",
+        "node_modules",
+        "simple-memory"
+      );
+      fs.cpSync(path.join(REPO_ROOT, "npm", "simple-memory"), pkgDir, { recursive: true });
+      const stub = path.join(dir, "sm");
+      fs.writeFileSync(
+        stub,
+        `#!${process.execPath}
+process.stdout.write(JSON.stringify({ installMethod: process.env.SM_INSTALL_METHOD || "" }) + "\\n");
+`,
+        { mode: 0o755 }
+      );
+      fs.chmodSync(stub, 0o755);
+      const res = spawnSync(process.execPath, [path.join(pkgDir, "bin", "sm.js"), "list"], {
+        env: { ...process.env, SM_BINARY_PATH: stub, SM_NO_UPDATE_CHECK: "1" },
+        encoding: "utf8",
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(JSON.parse(res.stdout), { installMethod: "pnpm" });
+    });
   });
 });
 
@@ -942,7 +1032,7 @@ describe("lib/update.js", () => {
 
     assert.equal(
       formatUpdateNotice("0.6.0", "0.7.0"),
-      "Update available: 0.6.0 -> 0.7.0. Run: sm update (or npm install -g simple-memory@latest; disable: SM_NO_UPDATE_CHECK=1)\n"
+      "Update available: 0.6.0 -> 0.7.0. Run: sm update (disable: SM_NO_UPDATE_CHECK=1)\n"
     );
 
     withTempDir((dir) => {
@@ -1676,6 +1766,10 @@ describe("scripts/stage_npm.sh", () => {
         true
       );
       assert.equal(
+        fs.existsSync(path.join(out, "packages", "simple-memory", "lib", "install-method.js")),
+        true
+      );
+      assert.equal(
         fs.existsSync(path.join(out, "packages", "simple-memory", "scripts", "check-update.js")),
         true
       );
@@ -1824,6 +1918,7 @@ describe("scripts/stage_npm.sh", () => {
             { name: "package/bin/sm.js", data: Buffer.from("#!/usr/bin/env node\n"), mode: 0o644 },
             { name: "package/lib/platform.js", data: Buffer.from("// lib\n"), mode: 0o644 },
             { name: "package/lib/update.js", data: Buffer.from("// update\n"), mode: 0o644 },
+            { name: "package/lib/install-method.js", data: Buffer.from("// install\n"), mode: 0o644 },
             {
               name: "package/scripts/postinstall.js",
               data: Buffer.from("// postinstall\n"),
@@ -1923,6 +2018,7 @@ describe("scripts/stage_npm.sh", () => {
             { name: "package/bin/sm.js", data: Buffer.from("#!/usr/bin/env node\n"), mode: 0o755 },
             { name: "package/lib/platform.js", data: Buffer.from("// lib\n"), mode: 0o644 },
             { name: "package/lib/update.js", data: Buffer.from("// update\n"), mode: 0o644 },
+            { name: "package/lib/install-method.js", data: Buffer.from("// install\n"), mode: 0o644 },
             { name: "package/scripts/postinstall.js", data: Buffer.from("// pi\n"), mode: 0o644 },
             {
               name: "package/scripts/check-update.js",
@@ -1987,6 +2083,7 @@ describe("scripts/stage_npm.sh", () => {
           { name: "package/bin/sm.js", data: Buffer.from("#!/usr/bin/env node\n"), mode: 0o755 },
           { name: "package/lib/platform.js", data: Buffer.from("// lib\n"), mode: 0o644 },
           { name: "package/lib/update.js", data: Buffer.from("// update\n"), mode: 0o644 },
+          { name: "package/lib/install-method.js", data: Buffer.from("// install\n"), mode: 0o644 },
           { name: "package/scripts/postinstall.js", data: Buffer.from("// pi\n"), mode: 0o644 },
           {
             name: "package/scripts/check-update.js",

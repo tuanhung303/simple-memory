@@ -140,7 +140,7 @@ function isCacheStale(cache, nowMs = Date.now(), ttlMs = DEFAULT_TTL_MS) {
 function formatUpdateNotice(current, latest) {
   return (
     `Update available: ${current} -> ${latest}. ` +
-    "Run: sm update (or npm install -g simple-memory@latest; disable: SM_NO_UPDATE_CHECK=1)\n"
+    "Run: sm update (disable: SM_NO_UPDATE_CHECK=1)\n"
   );
 }
 
