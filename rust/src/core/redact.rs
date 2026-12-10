@@ -510,23 +510,52 @@ fn password_char(c: char) -> bool {
 
 /// Does the value read as a secret, not prose or a reference? It is no assignment
 /// (`password: max_tokens=4096`), holds no marker (a value an earlier pattern took part of is left
-/// to the passes that handle markers), is no variable or placeholder (`$DB_PASSWORD`,
-/// `${PW}`, `%PW%`, `<password>`, `{{pw}}`), and past any sentence punctuation at its end holds a
-/// char that is neither a letter nor a hyphen (`case-sensitive` and `required.` are words).
-fn secret_like(v: &str) -> bool {
+/// to the passes that handle markers), and is no variable or placeholder as a whole (`$DB_PW`,
+/// `${pw}`, `%PW%`, `<your-password>`, `{{pw}}`). Past any sentence punctuation at its end it holds
+/// a char that is not a letter, beyond the one hyphen of a compound word (`case-sensitive`). A
+/// value cut at the judge limit (`whole` false) is too long to be a word and needs no such char.
+fn secret_like(v: &str, whole: bool) -> bool {
     let core = v.trim_end_matches(['.', ':', '!', '?', ')']);
     let assignment = core
         .split_once('=')
         .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_'));
-    let reference = core.starts_with('$')
-        || core.starts_with("{{")
-        || (core.starts_with('%') && core.len() > 1 && core.ends_with('%'))
-        || (core.starts_with('<') && core.ends_with('>'));
-    !assignment
-        && !reference
-        && core.chars().count() >= PASSWORD_MIN_CHARS
-        && !core.to_ascii_uppercase().contains("[REDACTED:")
-        && core.chars().any(|c| !c.is_alphabetic() && c != '-')
+    let marker = core.to_ascii_uppercase().contains("[REDACTED:");
+    if assignment || marker || !whole {
+        return !assignment && !marker;
+    }
+    let ident = |s: &str, upper: bool| {
+        let mut c = s.chars();
+        c.next().is_some_and(|f| {
+            f == '_'
+                || if upper {
+                    f.is_ascii_uppercase()
+                } else {
+                    f.is_ascii_alphabetic()
+                }
+        }) && c.all(|x| {
+            x == '_'
+                || x.is_ascii_digit()
+                || if upper {
+                    x.is_ascii_uppercase()
+                } else {
+                    x.is_ascii_alphabetic()
+                }
+        })
+    };
+    let inner =
+        |open: &str, close: &str| core.strip_prefix(open).and_then(|r| r.strip_suffix(close));
+    let reference = core.strip_prefix('$').is_some_and(|n| ident(n, true))
+        || inner("${", "}").is_some_and(|n| ident(n, false))
+        || inner("%", "%").is_some_and(|n| ident(n, true))
+        || inner("{{", "}}").is_some_and(|n| ident(n.trim(), false))
+        || inner("<", ">").is_some_and(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_alphabetic() || matches!(c, '-' | '_'))
+        });
+    let compound =
+        core.matches('-').count() <= 1 && core.chars().all(|c| c.is_alphabetic() || c == '-');
+    !reference && !compound && core.chars().count() >= PASSWORD_MIN_CHARS
 }
 
 /// The first password value from `pos` that reads as a secret: only the value is replaced. A
@@ -544,7 +573,8 @@ fn password_find(t: &str, pos: usize) -> Option<(usize, usize)> {
             end += c.len_utf8();
             n += 1;
         }
-        if end > start && secret_like(&t[start..end]) {
+        let whole = n < PASSWORD_JUDGE_CHARS;
+        if end > start && secret_like(&t[start..end], whole) {
             // a value longer than the judged part goes whole, as far as it runs
             while let Some(c) = char_at(t, end) {
                 if !password_char(c) || escape_at(t, end) {
@@ -1103,6 +1133,15 @@ mod tests {
                 r#"{'user': 'a', 'Passwd':'s3cret!'}"#,
                 r#"{'user': 'a', 'Passwd':'[REDACTED:password]'}"#,
             ),
+            // a passphrase of several words, and secrets that look like references only in part
+            (
+                "password: correct-horse-battery-staple",
+                "password: [REDACTED:password]",
+            ),
+            ("password: $ecretPa55", "password: [REDACTED:password]"),
+            ("password is $3cret!", "password is [REDACTED:password]"),
+            ("password: <hunter2>", "password: [REDACTED:password]"),
+            ("password: {{abc}}def123", "password: [REDACTED:password]"),
             // a key inside a value the pass refused is still read
             (
                 "the password is password: x1y2z3",
@@ -1123,6 +1162,7 @@ mod tests {
             "password: %DB_PASSWORD%",
             "password: <your-password>",
             "password: {{ secrets.pw }}",
+            "password: {{pw_secret}}",
             "compass_password_hash: abc123def",
         ] {
             assert_eq!(redact_text(raw, None, None), raw);
@@ -1139,6 +1179,12 @@ mod tests {
         assert_eq!(
             redact_text(&long, None, None),
             "password is [REDACTED:password] done"
+        );
+        // letters past the judge limit: too long to be a word of prose
+        let letters = format!("password: {}123", "a".repeat(130));
+        assert_eq!(
+            redact_text(&letters, None, None),
+            "password: [REDACTED:password]"
         );
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
