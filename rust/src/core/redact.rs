@@ -125,9 +125,42 @@ impl Guarded {
     }
 }
 
+/// The shortest text after the prefix of a GitLab token; a run this long is no word of a name.
+const GITLAB_BODY_CHARS: usize = 20;
+
+/// Is each part of `s` between `-` and `_` a plain word: lower case, upper case or capitalized,
+/// with digits only at its ends? A file name such as `glpat-token-rotation-runbook` is; of random
+/// 20-char token bodies about 2 in 100,000 are.
+fn reads_as_words(s: &str) -> bool {
+    s.split(['-', '_']).all(|part| {
+        let word = part.trim_matches(|c: char| c.is_ascii_digit());
+        let rest = word
+            .strip_prefix(|c: char| c.is_ascii_uppercase())
+            .unwrap_or(word);
+        part.len() < GITLAB_BODY_CHARS
+            && (rest.bytes().all(|b| b.is_ascii_lowercase())
+                || word.bytes().all(|b| b.is_ascii_uppercase()))
+    })
+}
+
+/// The first GitLab token from `pos`: a match whose text before its first `.` is no name.
+fn gitlab_find(g: &Guarded, t: &str, pos: usize) -> Option<(usize, usize)> {
+    let mut from = pos;
+    loop {
+        let (s, e) = g.find(t, from)?;
+        let body = t[s..e].find('.').map_or(e, |dot| s + dot);
+        if !reads_as_words(&t[s..body]) {
+            return Some((s, e));
+        }
+        // a token may follow the `.` after a name
+        from = body;
+    }
+}
+
 enum Matcher {
     Plain(Regex),
     Guarded(Guarded),
+    GitLab(Guarded),
     KeyValue,
     QuerySignature(Regex),
     Password,
@@ -139,6 +172,7 @@ impl Matcher {
         let find: Box<dyn Fn(usize) -> Option<(usize, usize)>> = match self {
             Matcher::Plain(re) => Box::new(|pos| re.find_at(t, pos).map(|m| (m.start(), m.end()))),
             Matcher::Guarded(g) => Box::new(|pos| g.find(t, pos)),
+            Matcher::GitLab(g) => Box::new(|pos| gitlab_find(g, t, pos)),
             Matcher::KeyValue => Box::new(|pos| key_value_find(t, pos)),
             Matcher::QuerySignature(re) => return query_signature_spans(re, t),
             Matcher::Password => Box::new(|pos| password_find(t, pos)),
@@ -171,7 +205,7 @@ static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Matcher)>> = LazyLock::new(|
     let s_inner = S_INNER;
     let an = "A-Za-z0-9";
     let word = |core: &str| Matcher::Guarded(Guarded::new(w, core, is_word, None));
-    let token_mark = "\\[REDACTED:(?:private|private_key|aws_key|github_token|slack_token|google_api_key|sk_key|jwt|bearer)\\]";
+    let token_mark = "\\[REDACTED:(?:private|private_key|aws_key|github_token|gitlab_token|slack_token|google_api_key|sk_key|jwt|bearer)\\]";
     vec![
         (
             "private_key",
@@ -184,6 +218,21 @@ static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Matcher)>> = LazyLock::new(|
         (
             "github_token",
             Matcher::Guarded(Guarded::new(an, "gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}", alnum, None)),
+        ),
+        // the prefixes of GitLab's docs (security/tokens) and of its own secret detection rules. The
+        // `.` groups are the end of a routable token (`.01.` and 9 chars, or the 9 chars alone) or
+        // the rest of a JWT; two at most, so a run of names joined by `.` is read in linear time.
+        // Before jwt, which would leave the prefix of `glcbt-eyJ...`
+        (
+            "gitlab_token",
+            Matcher::GitLab(Guarded::new(
+                an,
+                &format!(
+                    "(?:gl(?:pat|oas|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|rct|sat|iamat|iamrt|iamac)-|GR1348941)[A-Za-z0-9_-]{{{GITLAB_BODY_CHARS},}}(?:\\.[A-Za-z0-9_-]+){{0,2}}"
+                ),
+                alnum,
+                None,
+            )),
         ),
         ("slack_token", Matcher::Guarded(Guarded::new(an, "xox[abposr]-[A-Za-z0-9-]{10,}", alnum, None))),
         ("google_api_key", Matcher::Guarded(Guarded::new(an, "AIza[0-9A-Za-z_-]{35}", alnum, Some(alnum)))),
@@ -1001,6 +1050,10 @@ mod tests {
     fn fake_gh() -> String {
         format!("ghp_{}", "a1B2c3D4e5".repeat(4))
     }
+    // split in two, so the source holds no text in the shape of a token
+    const FAKE_GITLAB: &str = concat!("glpat-", "EXAMPLEexam-pleEX_01");
+    const FAKE_GITLAB_ROUTABLE: &str =
+        concat!("glpat-", "EXAMPLEexampleEXAMPLEexample", ".01.0a1b2c3d4");
     const FAKE_ULID_ID: &str = "m_01ABCDEFGHJKMNPQRSTVWXYZ00";
     const FAKE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -1043,6 +1096,148 @@ mod tests {
              refs R5 D9 src/simple_memory/store/items.py:120 tokens=4 sk-short"
         );
         assert_eq!(counted(&text), (text.clone(), Counts::new()));
+    }
+
+    #[test]
+    fn gitlab_tokens_of_both_shapes_are_redacted_whole_wherever_they_stand() {
+        let mark = "[REDACTED:gitlab_token]";
+        for tok in [FAKE_GITLAB, FAKE_GITLAB_ROUTABLE] {
+            for shape in [
+                "{t}",
+                "use {t} to clone",
+                "token: {t}",
+                "PAT: {t} (read only)",
+                "GITLAB_TOKEN={t}",
+                "rotate {t}.",
+                "is it {t}? yes, {t}...",
+                "`{t}`, \"{t}\" and ({t})",
+                "curl -H 'PRIVATE-TOKEN: {t}' https://gitlab.example.com/api/v4/user",
+                "acme-{t}",
+            ] {
+                let n = shape.matches("{t}").count() as i64;
+                assert_eq!(
+                    counted(&shape.replace("{t}", tok)),
+                    (shape.replace("{t}", mark), counts(&[("gitlab_token", n)])),
+                    "{shape}"
+                );
+            }
+            assert_eq!(
+                counted(&format!(
+                    "git clone https://oauth2:{tok}@gitlab.example.com/a/b.git"
+                )),
+                (
+                    "git clone [REDACTED:url_credentials]gitlab.example.com/a/b.git".to_string(),
+                    counts(&[("gitlab_token", 1), ("url_credentials", 1)])
+                )
+            );
+            assert_eq!(
+                redact_text(
+                    &format!("{} {tok},{} Bearer {tok}", fake_gh(), fake_sk()),
+                    None,
+                    None
+                ),
+                format!("[REDACTED:github_token] {mark},[REDACTED:sk_key] Bearer {mark}")
+            );
+        }
+    }
+
+    #[test]
+    fn gitlab_tokens_of_every_prefix_are_redacted() {
+        let body = "EXAMPLEexampleEXAM01";
+        let long = "EXAMPLEexample0".repeat(3);
+        let jwt = format!("eyJ{body}.eyJ{body}.{long}");
+        let hex = "0123456789abcdef".repeat(4);
+        for tok in [
+            format!("gloas-{}", "EXAMPLEexample01".repeat(4)),
+            format!("gldt-{body}"),
+            format!("glrt-{body}"),
+            format!("glrt-t1_{body}"),
+            format!("glrt-{long}.01.0a1b2c3d4"),
+            format!("glrtr-{body}"),
+            format!("glcbt-64_{body}"),
+            format!("glcbt-{jwt}"),
+            format!("gljsrt-{jwt}"),
+            format!("glptt-{body}"),
+            format!("glft-{body}"),
+            format!("glft-{hex}-1234"),
+            // lower case and digits only
+            format!("glimt-{}", "0a1b2".repeat(5)),
+            // one run of 20 chars or more is no word, whatever it holds
+            format!("glimt-{}", "example".repeat(3)),
+            format!("glimt-{}99", "example".repeat(3)),
+            format!("glpat-{}", "EXAMPLE".repeat(3)),
+            format!("glpat-{}", "0123456789".repeat(2)),
+            format!("glagent-{}", "EXAMPLE0ab".repeat(5)),
+            format!("glwt-{long}.01.0a1b2c3d4"),
+            format!("glsoat-{body}"),
+            format!("glffct-{body}"),
+            format!("glhcat-{long}.01.0a1b2c3d4"),
+            format!("glrct-{body}"),
+            format!("glsat-{jwt}"),
+            format!("gliamat-{jwt}"),
+            format!("gliamrt-{long}.{long}"),
+            format!("gliamac-{long}.{long}"),
+            // a routable token before the version field
+            format!("glpat-{long}.0a1b2c3d4"),
+            format!("GR1348941{body}"),
+        ] {
+            assert_eq!(
+                counted(&format!("a {tok} b")),
+                (
+                    "a [REDACTED:gitlab_token] b".to_string(),
+                    counts(&[("gitlab_token", 1)])
+                ),
+                "{tok}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_only_starts_like_a_gitlab_token_stays() {
+        let short = &FAKE_GITLAB[..FAKE_GITLAB.len() - 1];
+        for raw in [
+            "a glpat- token, a glrt- one and GR1348941",
+            "glpat-<your-token> or glpat-$TOKEN",
+            // 20 chars after the prefix, all words
+            concat!("docs/glpat-", "token-rotation-guide.md"),
+            "glpat-2fa-setup-guide-for-staff.md",
+            "glpat-Token-Rotation-Guide-2026.md",
+            "GLPAT_TOKEN and glpat-ROTATION_RUNBOOK_V2.txt",
+            "glpat-token-rotation-runbook.3f2a9c1.js",
+            "glagent-config-for-staging-cluster-2.yaml",
+            // no GitLab prefix
+            "glibc-EXAMPLEexampleEXAM01",
+            "glyph-EXAMPLEexampleEXAM01",
+            "glpat_EXAMPLEexampleEXAM01",
+            "GLPAT-EXAMPLEexampleEXAM01",
+            "xglpat-EXAMPLEexampleEXAM01",
+            short,
+        ] {
+            assert_eq!(counted(raw), (raw.to_string(), Counts::new()));
+        }
+        // a name does not hide the token after it
+        assert_eq!(
+            redact_text(
+                &format!("glpat-token-rotation-runbook.{FAKE_GITLAB}"),
+                None,
+                None
+            ),
+            "glpat-token-rotation-runbook.[REDACTED:gitlab_token]"
+        );
+    }
+
+    #[test]
+    fn a_long_run_of_gitlab_like_names_takes_linear_time() {
+        let started = std::time::Instant::now();
+        for unit in [
+            "glpat-token-rotation-runbook.",
+            "glpat-token-rotation-runbook-",
+        ] {
+            let run = unit.repeat((1 << 18) / unit.len());
+            assert!(redact_text(&run, None, None) == run, "{unit}");
+        }
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 
     #[test]
@@ -2242,7 +2437,7 @@ mod tests {
 
     /// One made-up token per pattern that runs before url_credentials or key_value, with the
     /// part of it that must not stay in clear.
-    const TOKENS_BEFORE_URL_AND_KEY_VALUE: [(&str, &str); 15] = [
+    const TOKENS_BEFORE_URL_AND_KEY_VALUE: [(&str, &str); 17] = [
         ("<private>Pv7example</private>", "Pv7example"),
         (
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEexampleKEY\n-----END RSA PRIVATE KEY-----",
@@ -2254,6 +2449,8 @@ mod tests {
             "EXAMPLEexampleEXAMPLE",
         ),
         ("github_pat_EXAMPLE_example_EXAMPLE_01", "EXAMPLE_example"),
+        (FAKE_GITLAB, "EXAMPLEexam"),
+        (FAKE_GITLAB_ROUTABLE, "0a1b2c3d4"),
         ("xoxb-EXAMPLE-example-01", "EXAMPLE-example"),
         (
             "AIzaEXAMPLEexampleEXAMPLEexampleEXAMPLE",
@@ -2540,9 +2737,11 @@ mod tests {
     }
 
     /// A token of each pattern that refuses a match after a word char, with its marker's kind.
-    const GUARDED_TOKENS: [(&str, &str); 10] = [
+    const GUARDED_TOKENS: [(&str, &str); 12] = [
         ("AKIAIOSFODNN7EXAMPLE", "aws_key"),
         ("ghp_EXAMPLEexampleEXAMPLEexampleEXAMPLE01", "github_token"),
+        (FAKE_GITLAB, "gitlab_token"),
+        (FAKE_GITLAB_ROUTABLE, "gitlab_token"),
         ("xoxb-EXAMPLE-example-01", "slack_token"),
         ("AIzaEXAMPLEexampleEXAMPLEexampleEXAMPLE", "google_api_key"),
         ("sk-EXAMPLEexampleEXAMPLEexampleEXAMPLE", "sk_key"),

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- GitLab tokens are redacted as `[REDACTED:gitlab_token]`: personal access tokens in both shapes (`glpat-` and 20 characters, and the longer routable one with its `.`-separated end), and the other prefixes GitLab documents, such as deploy (`gldt-`), runner (`glrt-`), CI job (`glcbt-`), OAuth (`gloas-`), feed (`glft-`) and agent (`glagent-`) tokens. Notes stored before this keep what they hold.
+
 ### Changed
 
 - Schema version 4: `items_raw` is an external-content FTS5 index over `items` (`content='items'`), so the store no longer keeps a second copy of every title and body. The upgrade rebuilds the index from `items`; accented search works as before. `sm doctor` compares the `items_raw` index with `items`, and `sm doctor --rebuild-fts` rebuilds it with the FTS5 `rebuild` command.
