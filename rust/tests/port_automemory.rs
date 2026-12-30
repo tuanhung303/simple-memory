@@ -6,13 +6,13 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{busy_reference, column, git, hold_catchup_lock, open, sm, write};
+use common::{busy_reference, column, git, hold_catchup_lock, open, run_query, sm, write};
 use serde_json::json;
 use simple_memory::config::load_config_value;
 use simple_memory::service::doctor::{AutomemoryLag, ImportLag, run_doctor};
 use simple_memory::service::import_::{AutomemoryResult, run_automemory_import};
 use simple_memory::service::put::{PutArgs, run_put};
-use simple_memory::service::query::{QueryArgs, run_query};
+use simple_memory::service::query::QueryArgs;
 use simple_memory::service::supersede::run_supersede;
 use simple_memory::store::items::{get_item, retire_item};
 
@@ -130,7 +130,7 @@ fn query_ids(e: &Env, text: &str) -> Vec<simple_memory::core::item::Item> {
         home: e.h(),
         ..Default::default()
     };
-    run_query(text, &a, None).unwrap()
+    run_query(text, &a).unwrap()
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn sync_project_key_maps_when_no_transcript() {
         home: e.h(),
         ..Default::default()
     };
-    let repos: Vec<String> = run_query("Key body", &a, None)
+    let repos: Vec<String> = run_query("Key body", &a)
         .unwrap()
         .into_iter()
         .map(|i| i.repo)

@@ -246,8 +246,7 @@ fn hook_prompt(home: &Path, stdin: &str) -> (i32, String, String) {
 #[test]
 fn query_prints_six_hits_by_default_and_the_hook_keeps_four() {
     // no `limit` under [prompt_hook]: the hook runs on its own default
-    let (d, home) =
-        home_with("[prompt_hook]\nmodel = \"none\"\nmin_idf = 0.0\nlocal_min_idf = 0.0\n");
+    let (d, home) = home_with("[prompt_hook]\nmodel = \"none\"\nlocal_min_idf = 0.0\n");
     for i in 0..10 {
         seed(
             &home,

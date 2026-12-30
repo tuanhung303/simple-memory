@@ -1175,18 +1175,17 @@ fn default_bias_config_with_scope_and_resolve_scope_biases_rules() {
     );
 }
 
-// ---------------------------------------------------------------- 7. Automatic prompt-hook scope bias (all 3 paths + relevance suppression)
+// ---------------------------------------------------------------- 7. Automatic prompt-hook scope bias (both paths + relevance suppression)
 
 #[test]
-fn prompt_hook_auto_scope_bias_ranks_scope_above_cwd_on_haiku_floor_fast_and_local_paths() {
+fn prompt_hook_auto_scope_bias_ranks_scope_above_cwd_on_the_pick_and_local_paths() {
     let (d, home) = scratch();
     let cwd_repo = init_git_repo(d.path(), "anvil");
-    let claude = fake_claude(d.path(), "walrus okapi quagga");
+    let claude = fake_claude(d.path(), "1:2 2:2");
 
     // Seed 35 neutral fillers in anvil + 2 equal-BM25 target items:
-    // n_scope = 37 (>= HAIKU_FLOOR_MIN_SCOPE = 20):
-    // - Haiku floor: 3 rare terms, df = 2 -> 3 * ln(37/2) = 8.75 >= 3.0.
-    // - Local floor: 3 rare terms, df = 2 -> 3 * ln(37/2) = 8.75 >= LOCAL_TAU (8.0).
+    // n_scope = 37 (>= LOCAL_FLOOR_MIN_SCOPE = 20), so the local floor applies: 3 rare terms,
+    // df = 2 -> 3 * ln(37/2) = 8.75 >= LOCAL_TAU (8.0).
     // IDs chosen so tie-break (id DESC) AND CURRENT_REPO_BOOST (+0.05) BOTH favor m_z_cwd;
     // only automatic scope:acme/GLX (+0.3) can put m_a_glx ahead of m_z_cwd!
     for i in 0..35 {
@@ -1229,7 +1228,7 @@ fn prompt_hook_auto_scope_bias_ranks_scope_above_cwd_on_haiku_floor_fast_and_loc
     );
 
     let payload = json!({
-        "prompt": "check GLX walrus okapi quagga rollout",
+        "prompt": "check GLX walrus okapi quagga rollout for us",
         "cwd": cwd_repo.to_str().unwrap(),
     })
     .to_string();
@@ -1271,22 +1270,15 @@ fn prompt_hook_auto_scope_bias_ranks_scope_above_cwd_on_haiku_floor_fast_and_loc
         assert_eq!(rows[0]["ids"], json!(want_order), "{extra_cfg}");
     };
 
-    // 1) Haiku path with default min_idf = 3.0 (`haiku_search_and_floor`): scope beats cwd!
-    run_case("min_idf = 3.0", "haiku", &["m_a_glx", "m_z_cwd"]);
-    // 2) Haiku path with min_idf = 0.0 (`run_query` fast path): scope beats cwd!
-    run_case("min_idf = 0.0", "haiku", &["m_a_glx", "m_z_cwd"]);
-    // 3) Local fallback (`model = "none"` -> `local_query_at`): scope beats cwd!
+    // 1) The model takes the notes in the search's order: scope beats cwd!
+    run_case("", "haiku", &["m_a_glx", "m_z_cwd"]);
+    // 2) Local fallback (`model = "none"` -> `local_query_at`): scope beats cwd!
     run_case("model = \"none\"", "local", &["m_a_glx", "m_z_cwd"]);
 
-    // 4) Pure `[query] default_bias = ["relevance"]` suppresses automatic scope bias on ALL 3
+    // 3) Pure `[query] default_bias = ["relevance"]` suppresses automatic scope bias on both
     //    paths while keeping additive SQL (both items return, m_z_cwd wins via +0.05 repo boost).
     run_case(
-        "min_idf = 3.0\n[query]\ndefault_bias = [\"relevance\"]",
-        "haiku",
-        &["m_z_cwd", "m_a_glx"],
-    );
-    run_case(
-        "min_idf = 0.0\n[query]\ndefault_bias = [\"relevance\"]",
+        "[query]\ndefault_bias = [\"relevance\"]",
         "haiku",
         &["m_z_cwd", "m_a_glx"],
     );

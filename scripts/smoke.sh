@@ -59,10 +59,13 @@ rows() { [[ -f $SIMPLE_MEMORY_HOME/catchup.log ]] && wc -l < "$SIMPLE_MEMORY_HOM
 tail -1 "$SIMPLE_MEMORY_HOME/catchup.log" | grep -q '"ok": true' || fail "catch-up row not ok"
 
 step "sm hook prompt with no claude on PATH: local keywords stand in"
+# with no match in the scope of the cwd the hook makes no call, so put one there (no --repo)
+near=$(sm put --tag decided --evidence "smoke test" "Release builds skip the arm64 runners on Fridays" | grep -oE 'm_[0-9A-Z]{26}' | head -1)
+[[ -n $near ]] || fail "put printed no id"
 payload='{"prompt": "what did we decide about the arm64 runners for release builds", "session_id": "00000000-0000-4000-8000-000000000001", "cwd": "'"$HOME/work"'"}'
 out=$(printf '%s' "$payload" | sm hook prompt) || fail "hook exit $?"
-# a one-item store gives every word idf 0, under the local floor, so nothing is injected
-[[ -z $out ]] || fail "hook injected: $out"
+grep -q "arm64 runners on Fridays" <<< "$out" || fail "hook did not inject $near: $out"
+grep -q "arm64 runners only" <<< "$out" && fail "hook injected a note of another repo: $out"
 tail -1 "$SIMPLE_MEMORY_HOME/hook.log" | grep -q '"path": "local".*"fallback": "error"' \
   || fail "hook.log has no local fallback row"
 # the hook starts a detached catch-up (no stamp): wait for its row, at most 30 s

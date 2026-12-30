@@ -135,15 +135,14 @@ fn payload(prompt: &str) -> String {
 fn cli_hook_prints_valid_output_for_both_harnesses() {
     // test_cli_hook_prints_valid_output_for_both_harnesses
     let env = Env::new("");
-    let claude = env.fake_claude("R6 pruning");
+    let claude = env.fake_claude("1:2");
     std::fs::write(
         env.home() + "/config.toml",
         format!("{OFF}[prompt_hook]\nclaude_bin = \"{claude}\"\n"),
     )
     .unwrap();
     env.put("R6 stays reverted: narrowing prune_stale() loses old catches");
-    // one item: every word has idf 0, so the floor does not matter on the model path
-    let p = payload("is R6 reverted yet");
+    let p = payload("is R6 reverted yet or do we still wait");
     let (code, out, _) = env.run(&["hook", "prompt"], &p, &[]);
     assert_eq!(code, 0);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -152,7 +151,7 @@ fn cli_hook_prints_valid_output_for_both_harnesses() {
         .unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
     assert!(
-        ctx.contains("query \"R6 pruning\"") && ctx.contains("R6 stays reverted"),
+        ctx.contains("query \"r6 reverted\"") && ctx.contains("R6 stays reverted"),
         "{ctx}"
     );
 
@@ -183,7 +182,7 @@ fn a_hermes_hook_reads_pre_llm_call_and_answers_with_top_level_context() {
     // Hermes's shell hook sends `pre_llm_call` with the prompt under `extra.user_message` and
     // reads `{"context": ...}` back; Claude Code's `hookSpecificOutput` would be ignored there.
     let env = Env::new("");
-    let claude = env.fake_claude("R6 pruning");
+    let claude = env.fake_claude("1:2");
     std::fs::write(
         env.home() + "/config.toml",
         format!("{OFF}[prompt_hook]\nclaude_bin = \"{claude}\"\n"),
@@ -201,7 +200,7 @@ fn a_hermes_hook_reads_pre_llm_call_and_answers_with_top_level_context() {
     };
     let (code, out, err) = env.run(
         &["hook", "prompt", "--harness", "hermes"],
-        &pre_llm_call("is R6 reverted yet"),
+        &pre_llm_call("is R6 reverted yet or do we still wait"),
         &[],
     );
     assert_eq!(code, 0, "{err}");
@@ -210,7 +209,7 @@ fn a_hermes_hook_reads_pre_llm_call_and_answers_with_top_level_context() {
     assert_eq!(obj.keys().collect::<Vec<_>>(), ["context"], "{out}");
     let ctx = v["context"].as_str().unwrap();
     assert!(
-        ctx.contains("query \"R6 pruning\"") && ctx.contains("R6 stays reverted"),
+        ctx.contains("query \"r6 reverted\"") && ctx.contains("R6 stays reverted"),
         "{ctx}"
     );
     // nothing to inject, or a payload that does not parse: no output at all
@@ -228,7 +227,7 @@ fn a_hermes_hook_reads_pre_llm_call_and_answers_with_top_level_context() {
 #[test]
 fn a_headless_claude_run_calls_no_model_unless_the_switch_turns_it_on() {
     let env = Env::new("");
-    let claude = env.fake_claude("R6");
+    let claude = env.fake_claude("1:2");
     std::fs::write(
         env.home() + "/config.toml",
         format!("{OFF}[prompt_hook]\nclaude_bin = \"{claude}\"\n"),
@@ -238,14 +237,14 @@ fn a_headless_claude_run_calls_no_model_unless_the_switch_turns_it_on() {
     let ran = format!("{}/claude-ran", env.dir.path().display());
     let (code, out, _) = env.run(
         &["hook", "prompt"],
-        &payload("is R6 reverted yet"),
+        &payload("is R6 reverted yet or do we still wait"),
         &[("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")],
     );
     assert_eq!((code, out.as_str()), (0, ""));
     assert!(!Path::new(&ran).exists(), "claude -p: no Haiku call");
     let (code, out, _) = env.run(
         &["hook", "prompt"],
-        &payload("is R6 reverted yet"),
+        &payload("is R6 reverted yet or do we still wait"),
         &[
             ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli"),
             ("SM_PROMPT_HOOK", "1"),
@@ -262,7 +261,7 @@ fn a_headless_claude_run_calls_no_model_unless_the_switch_turns_it_on() {
 fn run_prompt_hook_sm_prompt_hook_zero_calls_no_model() {
     // test_run_prompt_hook_off_switches, the SM_PROMPT_HOOK=0 half
     let env = Env::new("");
-    let claude = env.fake_claude("R6");
+    let claude = env.fake_claude("1:2");
     std::fs::write(
         env.home() + "/config.toml",
         format!("{OFF}[prompt_hook]\nclaude_bin = \"{claude}\"\n"),
@@ -271,7 +270,7 @@ fn run_prompt_hook_sm_prompt_hook_zero_calls_no_model() {
     env.put("R6 stays reverted: narrowing prune_stale() loses old catches");
     let (code, out, _) = env.run(
         &["hook", "prompt"],
-        &payload("is R6 reverted yet"),
+        &payload("is R6 reverted yet or do we still wait"),
         &[("SM_PROMPT_HOOK", "0")],
     );
     assert_eq!((code, out.as_str()), (0, ""));
@@ -398,7 +397,11 @@ fn a_skip_env_var_keeps_recall_and_starts_no_catch_up() {
         [("SM_SKIP_CATCHUP", "yes")],
         [("SM_TEST_WRAPPED_RUN", "1")],
     ] {
-        let (code, out, err) = env.run(&["hook", "prompt"], &payload("is R6 reverted yet"), &extra);
+        let (code, out, err) = env.run(
+            &["hook", "prompt"],
+            &payload("is R6 reverted yet or do we still wait"),
+            &extra,
+        );
         assert_eq!(code, 0, "{err}");
         assert!(
             out.contains("R6 stays reverted"),
@@ -497,13 +500,15 @@ fn write_script(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A home whose model ends its answer (`answer`, a shell line) 10.5 s into the hook's 12 s budget,
-/// 1 s before its 11.5 s rewrite timeout, and a hanging git: the repo lookup after the model call
-/// then has 1.5 s left, less than its own 2 s timeout.
-fn late_model_and_hanging_git(answer: &str) -> (Env, String) {
+/// A home with one note the prompts match and a model that fails `after` seconds into its call.
+fn late_failing_model(after: f64) -> Env {
     let env = Env::new("");
     let model = env.dir.path().join("late-claude.sh");
-    write_script(&model, &format!("cat >/dev/null\nsleep 10.5\n{answer}"));
+    // it names its programs, as a test's PATH may hold none
+    write_script(
+        &model,
+        &format!("/bin/cat >/dev/null\n/bin/sleep {after}\nexit 1"),
+    );
     std::fs::write(
         env.home() + "/config.toml",
         format!(
@@ -512,13 +517,13 @@ fn late_model_and_hanging_git(answer: &str) -> (Env, String) {
         ),
     )
     .unwrap();
-    let path = hanging_git(&env);
-    (env, path)
+    env.put("R6 stays reverted: narrowing prune_stale() loses old catches");
+    env
 }
 
 /// The newest hook.log row, after one `sm hook prompt` run that printed nothing.
 fn quiet_hook_row(env: &Env, path: &str) -> serde_json::Value {
-    let (out, row) = hook_row(env, "does R6 revert still", path);
+    let (out, row) = hook_row(env, "does R6 revert still hold for us right now", path);
     assert_eq!(out, "");
     row
 }
@@ -535,25 +540,11 @@ fn hook_row(env: &Env, prompt: &str, path: &str) -> (String, serde_json::Value) 
 }
 
 #[test]
-fn a_hanging_git_after_the_model_gets_only_the_time_left() {
-    let (env, path) = late_model_and_hanging_git("echo 'R6 revert'");
-    let row = quiet_hook_row(&env, &path);
-    assert_eq!(
-        (&row["path"], &row["query"], &row["error"]),
-        (
-            &serde_json::json!("error"),
-            &serde_json::json!("R6 revert"),
-            &serde_json::json!("budget")
-        )
-    );
-    // With its own 2 s the git call ends near 12.5 s.
-    let ms = row["ms"].as_i64().unwrap();
-    assert!(ms < 12_250, "{ms}");
-}
-
-#[test]
 fn a_hanging_git_in_the_local_fallback_gets_only_the_time_left() {
-    let (env, path) = late_model_and_hanging_git("exit 1");
+    // The repo lookup before the model takes git's own 2 s, the model fails 8.5 s later, and the
+    // lookup after it has 1.5 s of the 12 s budget left.
+    let env = late_failing_model(8.5);
+    let path = hanging_git(&env);
     let row = quiet_hook_row(&env, &path);
     assert_eq!(
         (&row["path"], &row["fallback"], &row["local_error"]),
@@ -589,7 +580,7 @@ fn a_hanging_git_with_time_left_gets_its_own_2_s_and_the_hook_goes_on() {
 
 #[test]
 fn a_git_that_answers_after_the_deadline_is_used_and_the_fallback_injects() {
-    // The model outlives the budget, so its rewrite times out at the deadline and the local
+    // The model outlives the budget, so its call times out at the deadline and the local
     // fallback's git call starts after it. Like the store's 1 ms try, git gets one 100 ms try.
     let env = Env::new("");
     let model = env.dir.path().join("hung-claude.sh");
@@ -650,29 +641,20 @@ fn a_git_that_answers_after_the_deadline_is_used_and_the_fallback_injects() {
 #[test]
 fn a_git_that_cannot_start_near_the_deadline_is_no_budget() {
     // With no git on PATH the call fails at once, inside its 1.5 s: the repo stays unassigned and
-    // the model's query runs. The model script names its programs, as PATH holds none.
-    let env = Env::new("");
+    // the local fallback's query runs.
+    let env = late_failing_model(10.5);
     let empty = env.dir.path().join("empty-bin");
     std::fs::create_dir(&empty).unwrap();
-    let model = env.dir.path().join("late-claude.sh");
-    write_script(
-        &model,
-        "/bin/cat >/dev/null\n/bin/sleep 10.5\necho 'R6 revert'",
+    let (_, row) = hook_row(
+        &env,
+        "does R6 revert still hold for us right now",
+        &empty.to_string_lossy(),
     );
-    std::fs::write(
-        env.home() + "/config.toml",
-        format!(
-            "{OFF}[prompt_hook]\nclaude_bin = \"{}\"\ntimeout = 11.5\n",
-            model.display()
-        ),
-    )
-    .unwrap();
-    let (_, row) = hook_row(&env, "does R6 revert still", &empty.to_string_lossy());
     assert_eq!(
-        (&row["path"], &row["query"], &row["error"]),
+        (&row["path"], &row["fallback"], &row["local_error"]),
         (
-            &serde_json::json!("haiku"),
-            &serde_json::json!("R6 revert"),
+            &serde_json::json!("local"),
+            &serde_json::json!("error"),
             &serde_json::Value::Null
         )
     );
@@ -714,7 +696,7 @@ fn a_config_that_does_not_load_turns_recall_off_with_one_line_in_both_shapes() {
     ] {
         std::fs::write(&cfg, config).unwrap();
         let line = format!("sm recall is off: {cfg}: {why}");
-        let (claude, agy, err) = contexts(&env, "is R6 reverted yet");
+        let (claude, agy, err) = contexts(&env, "is R6 reverted yet or do we still wait");
         assert_eq!(err, format!("sm hook: {cfg}: {why}\n"));
         assert_eq!(claude, claude_context(&line));
         assert_eq!(

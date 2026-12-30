@@ -71,7 +71,7 @@ Use this reference with `scripts/audit.py`, `sm doctor --imports`, `sm upkeep --
 
 - **When:** `never_opened` in `audit.py` or `sm stats` lists active items injected repeatedly without `sm show` opens, or hook open rates are low.
 - **Caveat:** "Opened" tracks subsequent `sm show` calls, so a self-contained snippet that fully answers in-place never counts as opened. Treat `never_opened` as a review queue, not an automatic deletion trigger.
-- **Action (Tier 2):** Inspect top items with `sm show`. Fix genuine noise by tightening the repo scope (`sm amend --repo`), sharpening the title, retiring stale rules (`sm retire`), or tuning `[prompt_hook] extra_stopwords` / `min_idf` in `config.toml`.
+- **Action (Tier 2):** Inspect top items with `sm show`. Fix genuine noise by tightening the repo scope (`sm amend --repo`), sharpening the title, retiring stale rules (`sm retire`), or tuning `[prompt_hook] extra_stopwords` / `local_min_idf` in `config.toml`.
 
 ## 9. Ephemeral TTL, Logs & SQLite Compaction
 

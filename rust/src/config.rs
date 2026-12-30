@@ -60,7 +60,6 @@ pub fn defaults_value() -> toml::Value {
                 ("limit", int(4)),
                 ("claude_bin", tstr("")),
                 ("extra_stopwords", toml::Value::Array(vec![])),
-                ("min_idf", float(3.0)),
                 ("local_min_idf", float(crate::service::query::LOCAL_TAU)),
                 ("projects", empty()),
             ]),
@@ -144,7 +143,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ),
     (
         "prompt_hook",
-        "Recall on each prompt: Haiku rewrites the prompt into a query (claude -p).",
+        "Recall on each prompt: a local search finds notes and Haiku picks the ones that fit (claude -p).",
     ),
     (
         "prompt_hook.claude_bin",
@@ -152,11 +151,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ),
     (
         "prompt_hook.extra_stopwords",
-        "Additional lowercase stopwords skipped by the local prompt-hook fallback.",
-    ),
-    (
-        "prompt_hook.min_idf",
-        "Minimum matched-term IDF sum for Haiku hook recall when scope has >= 20 items (0.0 disables; exact ref hits bypass).",
+        "Additional lowercase stopwords the prompt hook's local search skips.",
     ),
     (
         "prompt_hook.local_min_idf",
@@ -164,7 +159,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ),
     (
         "prompt_hook.projects",
-        "Project codes the query rewrite keeps, for example ACME = \"Acme, a repository\".",
+        "Project codes the search keeps whole and looks up in [scopes], for example ACME = \"Acme, a repository\".",
     ),
     (
         "catch_up",
@@ -839,7 +834,7 @@ mod tests {
             "[repos]\nroots = []\n\n[repo_aliases]\n\n[prompt_hook]\nenabled = true\n"
         ));
         assert!(text.contains(
-            "timeout = 8.0\nlimit = 4\nclaude_bin = \"\"\nextra_stopwords = []\nmin_idf = 3.0\nlocal_min_idf = 8.0\n\n[prompt_hook.projects]\n\n[catch_up]"
+            "timeout = 8.0\nlimit = 4\nclaude_bin = \"\"\nextra_stopwords = []\nlocal_min_idf = 8.0\n\n[prompt_hook.projects]\n\n[catch_up]"
         ));
         assert!(text.ends_with("[backup]\ninterval_hours = 24\nkeep = 7\n"));
         assert_eq!(

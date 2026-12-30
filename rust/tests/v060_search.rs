@@ -658,6 +658,7 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
         home.to_str(),
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(items_small.len(), 1);
@@ -681,6 +682,7 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
         home.to_str(),
         None,
         None,
+        None,
     )
     .unwrap();
     assert!(items_def.is_empty());
@@ -698,6 +700,7 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
         None,
         "anvil",
         home.to_str(),
+        None,
         None,
         None,
     )
@@ -719,6 +722,7 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
         home.to_str(),
         None,
         None,
+        None,
     )
     .unwrap();
     assert!(items_hi.is_empty());
@@ -738,13 +742,14 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
         home.to_str(),
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(items_zero.len(), 1);
     assert_eq!(items_zero[0].id, "m_rare");
 
     // Invalid local_min_idf fails loud in local_min_idf_from_cfg & local_query, logs local_error on
-    // hook local path, and does NOT break a working Haiku path.
+    // hook local path, and turns recall off with one line.
     for bad in ["-0.1", "true", "nan", "inf", "\"bad\"", "[]"] {
         write(
             &home.join("config.toml"),
@@ -768,7 +773,22 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
     let p = json!({"prompt": "tell me about obsidian today", "cwd": repo.to_str().unwrap()})
         .to_string();
     let (code, stdout, stderr) = hook_prompt(&home, &p);
-    assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+    let context = serde_json::from_str::<Value>(&stdout).unwrap();
+    assert_eq!(
+        (
+            code,
+            &context["hookSpecificOutput"]["additionalContext"],
+            stderr.as_str()
+        ),
+        (
+            0,
+            &json!(format!(
+                "sm recall is off: {}: [prompt_hook] local_min_idf must be a finite number >= 0",
+                home.join("config.toml").display()
+            )),
+            ""
+        )
+    );
     let rows = hook_log_rows(&home);
     assert_eq!(rows.len(), 1);
     assert!(
@@ -787,7 +807,7 @@ fn local_min_idf_config_defaults_override_zero_disable_and_validation() {
 fn hook_header_includes_in_scopes_when_matched_and_omits_when_unmatched() {
     let (d, home) = scratch();
     let repo = init_git_repo(d.path(), "anvil");
-    let claude = fake_claude(d.path(), "fake-claude.sh", "walrus rollout");
+    let claude = fake_claude(d.path(), "fake-claude.sh", "1:2 2:2");
 
     seed_item(
         &home,
@@ -818,14 +838,14 @@ fn hook_header_includes_in_scopes_when_matched_and_omits_when_unmatched() {
         &home.join("config.toml"),
         &format!(
             "[catch_up]\nenabled = false\n\
-             [prompt_hook]\nclaude_bin = \"{claude}\"\nmin_idf = 0.0\nlocal_min_idf = 0.0\n\
+             [prompt_hook]\nclaude_bin = \"{claude}\"\nlocal_min_idf = 0.0\n\
              [prompt_hook.projects]\nGLX = \"Globex\"\nINI = \"Initech\"\n\
              {SCOPES_TOML}"
         ),
     );
 
     // Haiku path with 1 matched scope -> `--in acme/GLX`.
-    let p_one = json!({"prompt": "check GLX walrus rollout now", "cwd": repo.to_str().unwrap()})
+    let p_one = json!({"prompt": "check GLX walrus rollout now, is it on yet", "cwd": repo.to_str().unwrap()})
         .to_string();
     let (code, out_one, err) = hook_prompt(&home, &p_one);
     assert_eq!((code, err.as_str()), (0, ""));
@@ -839,13 +859,13 @@ fn hook_header_includes_in_scopes_when_matched_and_omits_when_unmatched() {
             .lines()
             .next()
             .unwrap()
-            .contains("`sm query \"walrus rollout\" --in acme/GLX --limit 10`"),
+            .contains("`sm query \"GLX walrus rollout\" --in acme/GLX --limit 10`"),
         "{ctx_one}"
     );
 
     // Haiku path with 2 matched scopes -> `--in acme/GLX,initech`.
     let p_two =
-        json!({"prompt": "check GLX and INI walrus rollout", "cwd": repo.to_str().unwrap()})
+        json!({"prompt": "check GLX and INI walrus rollout, is it on", "cwd": repo.to_str().unwrap()})
             .to_string();
     let (code, out_two, err) = hook_prompt(&home, &p_two);
     assert_eq!((code, err.as_str()), (0, ""));
@@ -859,13 +879,13 @@ fn hook_header_includes_in_scopes_when_matched_and_omits_when_unmatched() {
             .lines()
             .next()
             .unwrap()
-            .contains("`sm query \"walrus rollout\" --in acme/GLX,initech --limit 10`"),
+            .contains("`sm query \"GLX walrus rollout\" --in acme/GLX,initech --limit 10`"),
         "{ctx_two}"
     );
 
     // Haiku path with NO matched scope -> exact existing hint without `--in`.
     let p_none =
-        json!({"prompt": "check generic walrus rollout now", "cwd": repo.to_str().unwrap()})
+        json!({"prompt": "check generic walrus rollout now, is it on yet", "cwd": repo.to_str().unwrap()})
             .to_string();
     let (code, out_none, err) = hook_prompt(&home, &p_none);
     assert_eq!((code, err.as_str()), (0, ""));
@@ -937,7 +957,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
             &home.join("config.toml"),
             &format!(
                 "[catch_up]\nenabled = false\n\
-                 [prompt_hook]\nclaude_bin = \"{cmd}\"\nmodel = \"{model}\"\ntimeout = {timeout}\nmin_idf = 0.0\nlocal_min_idf = 0.0\n"
+                 [prompt_hook]\nclaude_bin = \"{cmd}\"\nmodel = \"{model}\"\ntimeout = {timeout}\nlocal_min_idf = 0.0\n"
             ),
         );
     };
@@ -959,7 +979,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
     let ok_runner = |_c: &[String], _i: &str, _t: f64, _e: &[(&str, &str)], _w: Option<&str>| {
         Ok(Completed {
             returncode: 0,
-            stdout: "zebra failover\n".into(),
+            stdout: "1:2\n".into(),
             stderr: String::new(),
         })
     };
@@ -975,7 +995,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
     set_hook_cfg("/bad/claude", "haiku", 8.0);
     for _ in 0..3 {
         run_prompt_hook_json(
-            &make_payload("why zebra failover broke"),
+            &make_payload("why zebra failover broke for us again this week"),
             false,
             home.to_str(),
             &fail_runner,
@@ -996,7 +1016,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
         ok_runner(c, i, t, e, w)
     };
     let same = run_prompt_hook_json(
-        &make_payload("why zebra failover broke"),
+        &make_payload("why zebra failover broke for us again this week"),
         false,
         home.to_str(),
         &counting_ok,
@@ -1030,7 +1050,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
         set_hook_cfg(new_cmd, new_model, new_timeout);
         calls.set(0);
         let res = run_prompt_hook_json(
-            &make_payload("why zebra failover broke"),
+            &make_payload("why zebra failover broke for us again this week"),
             false,
             home.to_str(),
             &counting_ok,
@@ -1045,7 +1065,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
     // Changing config after failure #1 resets failure streak back to 1 instead of opening backoff.
     set_hook_cfg("/bad/claude", "haiku", 8.0);
     run_prompt_hook_json(
-        &make_payload("why zebra failover broke"),
+        &make_payload("why zebra failover broke for us again this week"),
         false,
         home.to_str(),
         &fail_runner,
@@ -1053,7 +1073,7 @@ fn backoff_auto_invalidates_when_rewrite_config_changes_and_stays_active_otherwi
     .unwrap();
     set_hook_cfg("/other/claude", "haiku", 8.0);
     run_prompt_hook_json(
-        &make_payload("why zebra failover broke"),
+        &make_payload("why zebra failover broke for us again this week"),
         false,
         home.to_str(),
         &fail_runner,

@@ -15,6 +15,7 @@ use super::*;
 use crate::core::text::collapse_ws;
 use crate::service::capture::{Run, run_process};
 use crate::service::put::{PutArgs, run_put};
+use crate::service::query::{QueryArgs, run_query};
 use crate::store::connect::connect;
 use crate::store::items::put_items_batch;
 
@@ -114,8 +115,12 @@ pub(crate) fn py_home_with(n_fillers: usize) -> PyHome {
     h
 }
 
+/// The second item holds the word revert alone, under the local floor (`ln(122 / 2)` = 4.1 < 8.0):
+/// a session that was shown the R6 item still has a note for the model to pick from.
 pub(crate) fn py_home() -> PyHome {
-    py_home_with(120)
+    let h = py_home_with(120);
+    put(&h, "Revert padq alone", "decided", "fact", "global");
+    h
 }
 
 pub(crate) fn pl(v: Json) -> Json {
@@ -368,7 +373,8 @@ fn needs_recall_skips_prompts_that_claude_code_writes() {
 fn a_pasted_led_prompt_reaches_the_model() {
     // test_pasted_led_prompt_reaches_the_model
     let h = py_home();
-    let fake = PFake::out("QX7 deck row\n");
+    put(&h, "QX7 deck row totals", "decided", "fact", "global");
+    let fake = PFake::out("1:2\n");
     hook_ok(
         &h,
         &fake,
@@ -470,46 +476,35 @@ fn model_input_cuts_long_owner_words_and_drops_the_paste() {
     assert!(!sent.contains("pasted body"));
 }
 
-fn rewrite(prompt: &str, f: &PFake) -> Result<String, SmError> {
+fn pick(prompt: &str, f: &PFake) -> Result<Option<Vec<usize>>, SmError> {
     let r =
         |c: &[String], i: &str, t: f64, e: &[(&str, &str)], w: Option<&str>| f.run(c, i, t, e, w);
-    rewrite_query(prompt, "SYS", "haiku", 8.0, "c", None, &r)
+    let mut note = Item::new("m_1", "anvil", "fact", "R6 note", "R6 note", "decided");
+    note.as_of = "2026-01-02T03:04:05+00:00".into();
+    pick_notes(prompt, &[note], "haiku", 8.0, "claude", None, &r)
 }
 
 #[test]
-fn rewrite_query_sends_the_question_after_a_long_paste() {
+fn the_pick_call_sends_the_question_after_a_long_paste() {
     // test_rewrite_query_sends_the_question_after_a_long_paste
-    let fake = PFake::out("QX7 pipeline failure\n");
-    rewrite(&format!("{}\n{QUESTION}", long_log()), &fake).unwrap();
-    assert!(fake.calls.borrow()[0].input.ends_with(QUESTION));
+    let fake = PFake::out("1:2\n");
+    pick(&format!("{}\n{QUESTION}", long_log()), &fake).unwrap();
+    assert!(fake.calls.borrow()[0].input.ends_with(&format!(
+        "{QUESTION}\n\nNOTES:\n1. anvil fact 2026-01-02: R6 note\n\nAnswer now with the one line only, no other word: number:score pairs, or NONE."
+    )));
 }
 
 #[test]
-fn build_rewrite_prompt_adds_projects_only_when_given() {
-    // test_build_rewrite_prompt_adds_projects_only_when_given
-    assert!(
-        !build_rewrite_prompt(&empty_toml_table())
-            .unwrap()
-            .contains("Project codes")
-    );
-    let with = build_rewrite_prompt(&toml_projects(&[("ZZ", "Zeta Zone project")])).unwrap();
-    assert!(with.contains("- ZZ: Zeta Zone project"));
-}
-
-#[test]
-fn rewrite_query_sends_prompt_on_stdin_with_hooks_off_and_cleans_output() {
+fn the_pick_call_sends_prompt_and_notes_on_stdin_with_hooks_off_and_reads_the_last_line() {
     // test_rewrite_query_sends_prompt_on_stdin_with_hooks_off_and_cleans_output
-    let fake = PFake::out("\n\"R6 pruning revert\"\nextra line\n");
-    let r = |c: &[String], i: &str, t: f64, e: &[(&str, &str)], w: Option<&str>| {
-        fake.run(c, i, t, e, w)
-    };
-    assert_eq!(
-        rewrite_query("-R6 status now", "SYS", "haiku", 8.0, "claude", None, &r).unwrap(),
-        "R6 pruning revert"
-    );
+    let fake = PFake::out("some words first\n1:2\n\n");
+    assert_eq!(pick("-R6 status now", &fake).unwrap(), Some(vec![0]));
     let calls = fake.calls.borrow();
-    assert_eq!(calls[0].input, "-R6 status now");
-    assert!(!calls[0].cmd.contains(&"-R6 status now".to_string()));
+    assert_eq!(
+        calls[0].input,
+        "MESSAGE:\n-R6 status now\n\nNOTES:\n1. anvil fact 2026-01-02: R6 note\n\nAnswer now with the one line only, no other word: number:score pairs, or NONE."
+    );
+    assert!(!calls[0].cmd.iter().any(|a| a.contains("-R6 status now")));
     assert!(
         calls[0]
             .cmd
@@ -521,8 +516,8 @@ fn rewrite_query_sends_prompt_on_stdin_with_hooks_off_and_cleans_output() {
             .contains(&("SM_PROMPT_HOOK".into(), "0".into()))
     );
     assert_eq!(calls[0].timeout, 8.0);
-    assert_eq!(rewrite("x y z", &PFake::out("NONE\n")).unwrap(), "");
-    let e = rewrite("x y z", &PFake::exit(1)).unwrap_err();
+    assert_eq!(pick("x y z", &PFake::out("NONE\n")).unwrap(), Some(vec![]));
+    let e = pick("x y z", &PFake::exit(1)).unwrap_err();
     assert_eq!(
         (e.class.as_ref(), e.msg.as_str()),
         ("RuntimeError", "claude exited 1: boom")
@@ -530,47 +525,52 @@ fn rewrite_query_sends_prompt_on_stdin_with_hooks_off_and_cleans_output() {
 }
 
 #[test]
-fn rewrite_query_turns_off_nonessential_claude_traffic() {
+fn the_pick_call_turns_off_nonessential_claude_traffic_and_thinking() {
     // test_rewrite_query_turns_off_nonessential_claude_traffic (params: inherited None and "0").
-    // rewrite_query sets the pair itself with no read of the inherited value, so the inherited
+    // pick_notes sets each pair itself with no read of the inherited value, so the inherited
     // value cannot matter; the process env is shared by parallel tests and is not set here.
-    let fake = PFake::out("R6\n");
-    rewrite("x y z", &fake).unwrap();
+    let fake = PFake::out("1:2\n");
+    pick("x y z", &fake).unwrap();
     let env = fake.calls.borrow()[0].env.clone();
-    assert_eq!(
-        env.iter()
-            .filter(|(k, _)| k == "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
-            .map(|(_, v)| v.as_str())
-            .collect::<Vec<_>>(),
-        ["1"]
-    );
+    for (name, want) in [
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("MAX_THINKING_TOKENS", "0"),
+    ] {
+        assert_eq!(
+            env.iter()
+                .filter(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>(),
+            [want]
+        );
+    }
 }
 
 // ------------------------------------------------------------------ run_prompt_hook basics
 
 #[test]
-fn run_prompt_hook_queries_with_project_codes_and_logs() {
+fn run_prompt_hook_searches_picks_and_logs() {
     // test_run_prompt_hook_queries_with_project_codes_and_logs
     let h = py_home();
-    let fake = PFake::out("R6 pruning revert\n");
+    let fake = PFake::out("1:2");
     let found = hook_ok(
         &h,
         &fake,
-        json!({"prompt": "does R6 revert still", "cwd": "/u/work/zz"}),
+        json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/u/work/zz"}),
     )
     .unwrap();
     assert_eq!((found.notice.as_str(), found.fallback.as_str()), ("", ""));
-    assert_eq!(found.query, "R6 pruning revert");
+    assert_eq!(found.query, "r6 revert");
     assert!(found.items[0].body.contains("R6"));
     let calls = fake.calls.borrow();
     let cmd = &calls[0].cmd;
     let system = &cmd[cmd.iter().position(|a| a == "--system-prompt").unwrap() + 1];
-    assert!(system.contains("- ZZ: Zeta Zone project"));
+    assert_eq!(system, PICK_RULES);
     assert_eq!(calls[0].timeout, 8.0);
-    // the model runs in the hook's own folder (rewrite_query passes cwd=home), not the prompt's
+    // the model runs in the hook's own folder (pick_notes passes cwd=home), not the prompt's
     assert_eq!(calls[0].cwd.as_deref(), Some(h.path.as_str()));
     let last = rows(&h).pop().unwrap();
-    assert_eq!(last["query"], "R6 pruning revert");
+    assert_eq!(last["query"], "r6 revert");
     assert_eq!(last["ids"], json!([found.items[0].id]));
 }
 
@@ -583,7 +583,7 @@ fn run_prompt_hook_passes_configured_timeout_and_logs_it() {
     let found = hook_ok(
         &h,
         &fake,
-        json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+        json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
     )
     .unwrap();
     assert_eq!(found.fallback, "timeout");
@@ -600,9 +600,13 @@ fn run_prompt_hook_off_switches() {
     // SM_PROMPT_HOOK=0 (cli::hook::hook_prompt); rust/tests/hook_catchup.rs runs that half.
     let h = py_home();
     set_config(&h, "[prompt_hook]\nenabled = false\n");
-    let fake = PFake::out("R6");
+    let fake = PFake::out("1:2");
     assert_eq!(
-        hook_ok(&h, &fake, json!({"prompt": "does R6 revert still"})),
+        hook_ok(
+            &h,
+            &fake,
+            json!({"prompt": "does R6 revert still hold for us right now"})
+        ),
         None
     );
     assert_eq!(fake.n(), 0);
@@ -627,13 +631,16 @@ fn agy_prompt_from_transcript_recalls_once_per_prompt() {
         &[
             json!({"type": "USER_INPUT", "content": "first ask here"}),
             json!({"type": "PLANNER_RESPONSE", "content": "x"}),
-            json!({"type": "USER_INPUT", "content": "is R6 reverted yet"}),
+            json!({"type": "USER_INPUT", "content": "is R6 reverted yet or do we still wait"}),
         ],
     );
     let payload =
         pl(json!({"conversationId": "c1", "transcriptPath": t, "cwd": "/nonexistent-sm-r2"}));
-    assert_eq!(extract_prompt(&payload).unwrap(), "is R6 reverted yet");
-    let fake = PFake::out("R6 pruning");
+    assert_eq!(
+        extract_prompt(&payload).unwrap(),
+        "is R6 reverted yet or do we still wait"
+    );
+    let fake = PFake::out("1:2");
     assert!(run_hook(&h, &fake, &payload, true).unwrap().is_some());
     assert!(run_hook(&h, &fake, &payload, true).unwrap().is_none());
     assert_eq!(fake.n(), 1);
@@ -642,7 +649,7 @@ fn agy_prompt_from_transcript_recalls_once_per_prompt() {
     writeln!(
         f,
         "{}",
-        json!({"type": "USER_INPUT", "content": "how does R6 revert work"})
+        json!({"type": "USER_INPUT", "content": "how does R6 revert work now that it is out"})
     )
     .unwrap();
     assert!(run_hook(&h, &fake, &payload, true).unwrap().is_some());
@@ -666,7 +673,7 @@ fn agy_transcript_unwraps_request_skips_short_slash_and_system_and_resets_on_shr
         "cwd": "/u/work/zz"
     }));
     assert_eq!(extract_prompt(&p_ok).unwrap(), "ok");
-    let fake = PFake::out("K9");
+    let fake = PFake::out("1:2 2:2");
     assert_eq!(run_hook(&h, &fake, &p_ok, true).unwrap(), None);
     assert_eq!(fake.n(), 0);
 
@@ -694,7 +701,7 @@ fn agy_transcript_unwraps_request_skips_short_slash_and_system_and_resets_on_shr
             json!({
                 "type": "USER_INPUT",
                 "source": "USER_EXPLICIT",
-                "content": "<USER_REQUEST>\nK9 deploy status check\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-19T00:00:00+00:00.\n</ADDITIONAL_METADATA>"
+                "content": "<USER_REQUEST>\nK9 deploy status check, what is left to do\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-19T00:00:00+00:00.\n</ADDITIONAL_METADATA>"
             }),
             json!({
                 "type": "USER_INPUT",
@@ -708,7 +715,10 @@ fn agy_transcript_unwraps_request_skips_short_slash_and_system_and_resets_on_shr
         "transcriptPath": t,
         "cwd": "/u/work/zz"
     }));
-    assert_eq!(extract_prompt(&p).unwrap(), "K9 deploy status check");
+    assert_eq!(
+        extract_prompt(&p).unwrap(),
+        "K9 deploy status check, what is left to do"
+    );
     let first: Vec<String> = run_hook(&h, &fake, &p, true)
         .unwrap()
         .unwrap()
@@ -726,7 +736,7 @@ fn agy_transcript_unwraps_request_skips_short_slash_and_system_and_resets_on_shr
             json!({
                 "type": "USER_INPUT",
                 "source": "USER_EXPLICIT",
-                "content": "<USER_REQUEST>\nK9 deploy next step check\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-19T00:01:00+00:00.\n</ADDITIONAL_METADATA>"
+                "content": "<USER_REQUEST>\nK9 deploy next step check, what is left to do\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-11-19T00:01:00+00:00.\n</ADDITIONAL_METADATA>"
             })
         ),
     );
@@ -744,7 +754,7 @@ fn agy_transcript_unwraps_request_skips_short_slash_and_system_and_resets_on_shr
         &t,
         format!(
             "{}\n",
-            json!({"type": "USER_INPUT", "content": "<USER_REQUEST>\nK9 fresh ask\n</USER_REQUEST>"})
+            json!({"type": "USER_INPUT", "content": "<USER_REQUEST>\nK9 deploy fresh ask, what is left to do\n</USER_REQUEST>"})
         ),
     )
     .unwrap();
@@ -789,25 +799,25 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
         "prefix <USER_REQUEST> mid mention"
     );
 
-    // Direct wrapped lastUserInput unwraps before needs_recall / rewrite, and omitting
+    // Direct wrapped lastUserInput unwraps before needs_recall and the search, and omitting
     // transcriptPath on Turn 2 must NOT reset transcript_size or bypass same-prompt gating.
     let tr = agy_transcript(
         &h,
         &[json!({
             "type": "USER_INPUT",
             "source": "USER_EXPLICIT",
-            "content": "<USER_REQUEST>\nK9 deploy status check\n</USER_REQUEST>"
+            "content": "<USER_REQUEST>\nK9 deploy status check, what is left to do\n</USER_REQUEST>"
         })],
     );
     let tr_size = std::fs::metadata(&tr).unwrap().len() as i128;
-    let fake = PFake::out("K9");
+    let fake = PFake::out("1:2 2:2");
     let turn1 = run_hook(
         &h,
         &fake,
         &pl(json!({
             "conversationId": "c-omit",
             "transcriptPath": tr,
-            "lastUserInput": "<USER_REQUEST>\nK9 deploy status check\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx",
+            "lastUserInput": "<USER_REQUEST>\nK9 deploy status check, what is left to do\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx",
             "cwd": "/u/work/zz"
         })),
         true,
@@ -825,7 +835,7 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
         obj.insert(
             "lastUserInput".into(),
             json!(
-                "<USER_REQUEST>\nK9 deploy status check\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx"
+                "<USER_REQUEST>\nK9 deploy status check, what is left to do\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx"
             ),
         );
         obj.insert("cwd".into(), json!("/u/work/zz"));
@@ -850,7 +860,7 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
     assert_eq!(st.injected.len(), 2);
     assert_eq!(
         sha.as_deref(),
-        Some(sha_hex("K9 deploy status check").as_str())
+        Some(sha_hex("K9 deploy status check, what is left to do").as_str())
     );
 
     // A new prompt via lastUserInput with omitted transcriptPath preserves prior transcript_size
@@ -861,7 +871,7 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
         &fake,
         &pl(json!({
             "conversationId": "c-omit",
-            "lastUserInput": "<USER_REQUEST>\nK9 followup without path\n</USER_REQUEST>",
+            "lastUserInput": "<USER_REQUEST>\nK9 deploy followup without path, what is left\n</USER_REQUEST>",
             "cwd": "/u/work/zz"
         })),
         true,
@@ -885,7 +895,7 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
         &pl(json!({
             "conversationId": "c-omit",
             "transcriptPath": tr,
-            "lastUserInput": "<USER_REQUEST>\nK9 shrunk transcript check\n</USER_REQUEST>",
+            "lastUserInput": "<USER_REQUEST>\nK9 deploy shrunk transcript check, what is left\n</USER_REQUEST>",
             "cwd": "/u/work/zz"
         })),
         true,
@@ -935,7 +945,7 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
     );
     assert_eq!(fake.n(), 3);
 
-    // Same-turn error guard: when run_query fails after Haiku rewrite (e.g. invalid config),
+    // Same-turn error guard: when the search fails (e.g. invalid config), before any model call,
     // open_agy_session has already saved the prompt digest so the next PreInvocation is gated.
     let err_home = session_home();
     std::fs::write(
@@ -943,19 +953,21 @@ fn agy_unwrap_edges_direct_payload_legacy_gate_and_omitted_transcript_preserve_s
         "[query]\ndefault_bias = [\"bogus\"]\n",
     )
     .unwrap();
-    let fake_err = PFake::out("K9");
+    let fake_err = PFake::out("1:2 2:2");
     let err_payload = pl(json!({
         "conversationId": "c-err-gate",
-        "lastUserInput": "<USER_REQUEST>\nK9 same turn error gate check\n</USER_REQUEST>",
+        "lastUserInput": "<USER_REQUEST>\nK9 same turn error gate check, what is left\n</USER_REQUEST>",
         "cwd": "/u/work/zz"
     }));
-    assert!(run_hook(&err_home, &fake_err, &err_payload, true).is_err());
-    assert_eq!(fake_err.n(), 1);
+    let off = run_hook(&err_home, &fake_err, &err_payload, true);
+    let notice = off.unwrap().unwrap().notice;
+    assert!(notice.starts_with("sm recall is off: "), "{notice}");
+    assert_eq!(fake_err.n(), 0);
     assert_eq!(
         run_hook(&err_home, &fake_err, &err_payload, true).unwrap(),
         None
     );
-    assert_eq!(fake_err.n(), 1);
+    assert_eq!(fake_err.n(), 0);
 }
 
 /// A git checkout `<home>/<rel>` whose folder name is its repo key.
@@ -992,9 +1004,9 @@ fn agy_payload_gives_prompt_and_workspace() {
         "repo",
     );
     let (zz, repo) = (checkout(&h, "work/zz"), checkout(&h, "claude/repo"));
-    let fake = PFake::out("quokka");
+    let fake = PFake::out("1:2");
     let agy = pl(
-        json!({"conversationId": "c2", "lastUserInput": "does R6 revert still", "workspacePaths": [zz]}),
+        json!({"conversationId": "c2", "lastUserInput": "where is the quokka thing now, please tell me", "workspacePaths": [zz]}),
     );
     let got = run_hook(&h, &fake, &agy, true).unwrap().unwrap();
     assert_eq!(
@@ -1009,7 +1021,7 @@ fn agy_payload_gives_prompt_and_workspace() {
     let claude = hook_ok(
         &h,
         &fake,
-        json!({"prompt": "does R6 revert still", "cwd": repo}),
+        json!({"prompt": "where is the quokka thing now, please tell me", "cwd": repo}),
     )
     .unwrap();
     assert_eq!(text_of(&claude), ["Quokka deploy plan for the claude repo"]);
@@ -1061,14 +1073,15 @@ fn append(path: &str, text: &str) {
 
 /// The ids a K9 prompt injects.
 fn ask(h: &PyHome, t: Option<&str>, session: &str) -> Vec<String> {
-    let mut p = json!({"prompt": "K9 deploy now please", "cwd": "/u/work/zz"});
+    let mut p =
+        json!({"prompt": "K9 deploy now please and tell me the state", "cwd": "/u/work/zz"});
     if !session.is_empty() {
         p["session_id"] = json!(session);
     }
     if let Some(t) = t {
         p["transcript_path"] = json!(t);
     }
-    hook_ok(h, &PFake::out("K9"), p)
+    hook_ok(h, &PFake::out("1:2 2:2"), p)
         .unwrap()
         .items
         .into_iter()
@@ -1220,16 +1233,16 @@ fn agy_tracks_session_dedupe_and_keeps_same_prompt_gating() {
     // hook/agy-<sha16>.json when conversationId is non-empty, replacing the old no-dedupe rule.
     let h = session_home();
     let payload = pl(
-        json!({"conversationId": "c9", "lastUserInput": "K9 deploy now please", "session_id": "sess-x", "cwd": "/u/work/zz"}),
+        json!({"conversationId": "c9", "lastUserInput": "K9 deploy now please and tell me the state", "session_id": "sess-x", "cwd": "/u/work/zz"}),
     );
-    let fake = PFake::out("K9");
+    let fake = PFake::out("1:2 2:2");
     let first = run_hook(&h, &fake, &payload, true).unwrap().unwrap();
     let first_ids: Vec<String> = first.items.iter().map(|it| it.id.clone()).collect();
     assert_eq!(first_ids.len(), 2);
     // Same prompt in the same PreInvocation tool loop is still gated once.
     assert_eq!(run_hook(&h, &fake, &payload, true).unwrap(), None);
     let again = pl(
-        json!({"conversationId": "c9", "lastUserInput": "K9 deploy again now", "session_id": "sess-x", "cwd": "/u/work/zz"}),
+        json!({"conversationId": "c9", "lastUserInput": "K9 deploy again now and tell me the state", "session_id": "sess-x", "cwd": "/u/work/zz"}),
     );
     let second = run_hook(&h, &fake, &again, true).unwrap().unwrap();
     let second_ids: Vec<String> = second.items.iter().map(|it| it.id.clone()).collect();
@@ -1268,7 +1281,8 @@ fn agy_tracks_session_dedupe_and_keeps_same_prompt_gating() {
     );
 
     // Payload with no conversationId still gates same-prompt repeats, with no session dedupe.
-    let no_id_1 = pl(json!({"lastUserInput": "K9 deploy no id", "cwd": "/u/work/zz"}));
+    let no_id_1 =
+        pl(json!({"lastUserInput": "K9 deploy no id and tell me the state", "cwd": "/u/work/zz"}));
     let no_id_first: Vec<String> = run_hook(&h, &fake, &no_id_1, true)
         .unwrap()
         .unwrap()
@@ -1277,7 +1291,9 @@ fn agy_tracks_session_dedupe_and_keeps_same_prompt_gating() {
         .map(|it| it.id)
         .collect();
     assert_eq!(run_hook(&h, &fake, &no_id_1, true).unwrap(), None);
-    let no_id_2 = pl(json!({"lastUserInput": "K9 deploy again no id", "cwd": "/u/work/zz"}));
+    let no_id_2 = pl(
+        json!({"lastUserInput": "K9 deploy again no id and tell me the state", "cwd": "/u/work/zz"}),
+    );
     let no_id_second: Vec<String> = run_hook(&h, &fake, &no_id_2, true)
         .unwrap()
         .unwrap()
@@ -1310,7 +1326,7 @@ fn prompt_text(h: &PyHome, f: &PFake, agy: bool, text: &str) -> Option<Recall> {
 }
 
 fn prompt(h: &PyHome, f: &PFake) -> Option<Recall> {
-    prompt_text(h, f, false, "does R6 revert still")
+    prompt_text(h, f, false, "does R6 revert still hold for us right now")
 }
 
 type FailingCase = (&'static str, fn() -> PFake);
@@ -1354,7 +1370,7 @@ fn three_spaced_failures_in_a_row_skip_the_model_for_ten_minutes() {
         );
         assert!(r[3]["rewrite_ms"] == 0 && r[3].get("error").is_none());
         shift_window(&h, 601.0);
-        let ok = PFake::out("R6 weakening");
+        let ok = PFake::out("1:2");
         assert!(prompt(&h, &ok).is_some());
         assert_eq!(ok.n(), 1);
         assert_eq!(rows(&h).pop().unwrap()["path"], "haiku");
@@ -1376,7 +1392,7 @@ fn one_failure_after_the_window_skips_again_and_agy_shares_the_backoff() {
     assert_eq!(prompt(&h, &failing).unwrap().fallback, "error");
     assert_eq!(failing.n(), 4);
     assert_eq!(
-        prompt_text(&h, &failing, true, "R6 agy ask again")
+        prompt_text(&h, &failing, true, "R6 agy ask again and tell me the state")
             .unwrap()
             .fallback,
         "backoff"
@@ -1425,7 +1441,7 @@ fn notice(h: &PyHome, session: &str, f: &PFake, text: &str) -> (String, f64, f64
     )
 }
 
-const R6_TEXT: &str = "does R6 revert still";
+const R6_TEXT: &str = "does R6 revert still hold for us right now";
 
 #[test]
 fn the_backoff_notice_shows_once_per_window_per_session_from_the_prompt_that_opens_it() {
@@ -1445,7 +1461,12 @@ fn the_backoff_notice_shows_once_per_window_per_session_from_the_prompt_that_ope
     );
     let make = |end: &str| error_notice(" (claude exited 1: boom)", end);
     assert_eq!(notice(&h, "s-one", &failing, R6_TEXT).0, "");
-    let (two, b2, a2) = notice(&h, "s-two", &failing, "does R6 pruning still apply");
+    let (two, b2, a2) = notice(
+        &h,
+        "s-two",
+        &failing,
+        "does R6 pruning still apply for us right now",
+    );
     one_of_until(&two, make, b2.min(b), a2.max(a));
     assert_eq!(notice(&h, "s-two", &failing, R6_TEXT).0, "");
     assert_eq!(failing.n(), 3);
@@ -1483,13 +1504,15 @@ fn a_timeout_backoff_notice_gives_no_fix_and_a_new_window_shows_it_again() {
 fn agy_sees_the_backoff_notice_once_per_window() {
     // agy tracks per-conversationId backoff notice once per window,
     // so four turns in one conversationId see [false, false, true, false], and a second
-    // conversationId sees the notice once too. (3200 fillers, as above.)
+    // conversationId sees the notice once too. Two items hold r6 (ln(3202 / 2) = 7.4 < 8.0), so
+    // the fallback shows none and every turn has a note for the model.
     let h = py_home_with(3200);
+    put(&h, "R6 padq alone", "decided", "fact", "global");
     let failing = PFake::exit(1);
     let notices: Vec<bool> = (0..4)
         .map(|n| {
             let p = pl(json!({
-                "lastUserInput": format!("R6 agy turn {n}"),
+                "lastUserInput": format!("R6 agy turn {n} and tell me the state"),
                 "conversationId": "c1",
                 "cwd": "/nonexistent-sm-r2"
             }));
@@ -1502,7 +1525,7 @@ fn agy_sees_the_backoff_notice_once_per_window() {
         .collect();
     assert_eq!(notices, [false, false, true, false]);
     let other = pl(json!({
-        "lastUserInput": "R6 agy other",
+        "lastUserInput": "R6 agy other and tell me the state",
         "conversationId": "c2",
         "cwd": "/nonexistent-sm-r2"
     }));
@@ -1512,7 +1535,7 @@ fn agy_sees_the_backoff_notice_once_per_window() {
             .is_some_and(|r| !r.notice.is_empty())
     );
     let again = pl(json!({
-        "lastUserInput": "R6 agy other two",
+        "lastUserInput": "R6 agy other two and tell me the state",
         "conversationId": "c2",
         "cwd": "/nonexistent-sm-r2"
     }));
@@ -1632,7 +1655,7 @@ fn a_failed_rewrite_falls_back_to_local_keywords() {
         let found = hook_ok(
             &h,
             &fake,
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
         )
         .unwrap();
         assert_eq!(
@@ -1662,7 +1685,7 @@ fn model_none_answer_still_injects_nothing() {
         hook_ok(
             &h,
             &PFake::out("NONE"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"})
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"})
         ),
         None
     );
@@ -1674,9 +1697,9 @@ fn model_none_config_runs_local_only_with_no_model_call_no_backoff_and_no_notice
     // test_model_none_config_runs_local_only_with_no_model_call_no_backoff_and_no_notice
     let h = py_home();
     set_config(&h, "[prompt_hook]\nmodel = \"none\"\n");
-    let fake = PFake::out("R6");
+    let fake = PFake::out("1:2");
     for session in ["s-one", "s-two"] {
-        let found = hook_ok(&h, &fake, json!({"prompt": "does R6 revert still", "session_id": session, "cwd": "/nonexistent-sm-r2"})).unwrap();
+        let found = hook_ok(&h, &fake, json!({"prompt": "does R6 revert still hold for us right now", "session_id": session, "cwd": "/nonexistent-sm-r2"})).unwrap();
         assert_eq!(
             (
                 found.query.as_str(),
@@ -2132,8 +2155,8 @@ fn hook_lock_wait_gets_only_the_time_left_in_its_budget() {
     let started = Instant::now();
     let found = hook_ok(
         &h,
-        &PFake::out("R6 revert\n"),
-        json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+        &PFake::out("1:2"),
+        json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
     );
     let elapsed = started.elapsed().as_secs_f64();
     let reference = reference.join().unwrap();
@@ -2146,7 +2169,7 @@ fn hook_lock_wait_gets_only_the_time_left_in_its_budget() {
     }
     assert_eq!(
         row,
-        json!({"harness": "claude", "session": null, "pos": null, "path": "error", "dropped": [], "query": "R6 revert", "ids": [], "error": "budget"})
+        json!({"harness": "claude", "session": null, "pos": null, "path": "error", "dropped": [], "query": "", "ids": [], "error": "budget"})
     );
 }
 
@@ -2171,8 +2194,8 @@ fn an_exclusive_lock_holder_never_keeps_the_hook_past_its_budget() {
     let reference = crate::store::connect::busy_reference(&h.file("memory.db"), 12_000);
     let found = hook_ok(
         &h,
-        &PFake::out("R6 revert\n"),
-        json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+        &PFake::out("1:2"),
+        json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
     );
     let reference_ms = (reference.join().unwrap() * 1000.0) as i64;
     drop(holder);
@@ -2211,24 +2234,6 @@ fn a_lock_in_the_local_search_logs_local_error_and_keeps_the_fallback() {
 }
 
 #[test]
-fn a_lock_in_the_local_search_keeps_the_rewrite_error() {
-    // test_a_lock_in_the_local_search_keeps_the_rewrite_error (local_error "budget", as above)
-    let h = py_home();
-    let writer = hold_migration_lock(&h);
-    let found = hook_ok(
-        &h,
-        &PFake::exit(1),
-        json!({"prompt": R6_TEXT, "cwd": "/nonexistent-sm-r2"}),
-    );
-    writer.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(found, None);
-    assert_eq!(
-        local_row(&h),
-        json!({"path": "local", "fallback": "error", "error": "claude exited 1: boom", "local_error": "budget", "dropped": [], "query": "", "ids": []})
-    );
-}
-
-#[test]
 fn hook_rewrite_timeout_never_passes_the_hook_budget() {
     // test_hook_rewrite_timeout_never_passes_the_hook_budget
     let h = py_home();
@@ -2238,7 +2243,7 @@ fn hook_rewrite_timeout_never_passes_the_hook_budget() {
         hook_ok(
             &h,
             &fake,
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"})
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"})
         ),
         None
     );
@@ -2253,7 +2258,9 @@ fn a_nan_timeout_in_the_config_reaches_the_runner_and_raises_with_no_log_row_or_
     // logs no row and writes no backoff. The real runner plays `true` as the model binary.
     let h = py_home();
     set_config(&h, "[prompt_hook]\ntimeout = nan\nclaude_bin = \"true\"\n");
-    let payload = pl(json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}));
+    let payload = pl(
+        json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
+    );
     let err = run_prompt_hook_json(&payload, false, Some(&h.path), &subprocess_run).unwrap_err();
     assert_eq!(err.python_text(), "ValueError: timeout is not a number");
     assert!(!std::path::Path::new(&h.file("hook.log")).exists());
@@ -2267,8 +2274,8 @@ fn hook_lets_a_store_error_that_is_no_lock_reach_the_cli() {
     break_store(&h);
     let e = run_hook(
         &h,
-        &PFake::out("R6 revert\n"),
-        &pl(json!({"prompt": "does R6 revert still"})),
+        &PFake::out("1:2"),
+        &pl(json!({"prompt": "does R6 revert still hold for us right now"})),
         false,
     )
     .unwrap_err();
@@ -2294,7 +2301,7 @@ fn a_store_error_that_is_no_lock_in_the_local_path_writes_local_error() {
         hook_ok(
             &h,
             &PFake::out("x"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"})
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"})
         ),
         None
     );
@@ -2321,7 +2328,7 @@ fn an_exception_in_the_local_path_writes_local_error_and_injects_nothing() {
         hook_ok(
             &h,
             &PFake::out("x"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"})
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"})
         ),
         None
     );
@@ -2452,8 +2459,9 @@ fn state_home() -> PyHome {
 
 fn ask_n(h: &PyHome, session: &str, f: &PFake, n: usize) -> (String, f64, f64) {
     let before = clock::now_epoch();
-    let p =
-        pl(json!({"prompt": format!("R6 revert check {n}"), "session_id": session, "cwd": h.path}));
+    let p = pl(
+        json!({"prompt": format!("R6 revert check {n} and tell me the state"), "session_id": session, "cwd": h.path}),
+    );
     let found = run_hook(h, f, &p, false).unwrap();
     (
         found.map(|r| r.notice).unwrap_or_default(),
@@ -2479,7 +2487,7 @@ fn a_020_backoff_file_inside_its_window_gives_the_error_text_with_no_parenthetic
         &backoff_file(&h),
         &format!("{{\"failures\": 2, \"until\": {until}}}"),
     );
-    let runner = PFake::out("R6 weakening");
+    let runner = PFake::out("1:2");
     assert_eq!(state_ask(&h, "s1", &runner), error_notice("", &hm(until)));
     assert_eq!(ask_n(&h, "s1", &runner, 1).0, "");
     assert_eq!(runner.n(), 0);
@@ -2511,7 +2519,7 @@ fn a_030_file_written_inside_a_window_keeps_who_was_told() {
             "{{\"failures\": 2, \"until\": {until}, \"error\": \"rewrite timed out after 8.0 s\", \"cause\": \"timeout\", \"notified\": [\"s1\"]}}"
         ),
     );
-    let runner = PFake::out("R6 weakening");
+    let runner = PFake::out("1:2");
     assert_eq!(state_ask(&h, "s1", &runner), "");
     assert_eq!(state_ask(&h, "s2", &runner), timeout_notice(&hm(until)));
     assert_eq!(runner.n(), 0);
@@ -2530,7 +2538,7 @@ fn a_window_that_ends_now_is_closed_and_the_model_runs() {
             "{{\"failures\": 2, \"until\": {until}, \"error\": \"claude exited 1: boom\", \"cause\": \"error\"}}"
         ),
     );
-    let runner = PFake::out("R6 weakening");
+    let runner = PFake::out("1:2");
     assert_eq!(state_ask(&h, "s1", &runner), "");
     assert_eq!(runner.n(), 1);
     assert!(!std::path::Path::new(&backoff_file(&h)).exists());
@@ -2548,11 +2556,11 @@ fn a_030_window_that_told_the_empty_id_stays_quiet_for_agy_and_a_payload_with_no
             "{{\"failures\": 2, \"until\": {until}, \"error\": \"claude exited 1: boom\", \"cause\": \"error\", \"notified\": [\"\"]}}"
         ),
     );
-    let runner = PFake::out("R6 weakening");
+    let runner = PFake::out("1:2");
     let no_id = run_hook(
         &h,
         &runner,
-        &pl(json!({"prompt": "R6 revert check", "cwd": h.path})),
+        &pl(json!({"prompt": "R6 revert check now and tell me the state", "cwd": h.path})),
         false,
     )
     .unwrap()
@@ -2560,7 +2568,7 @@ fn a_030_window_that_told_the_empty_id_stays_quiet_for_agy_and_a_payload_with_no
     let agy_no_id = run_hook(
         &h,
         &runner,
-        &pl(json!({"lastUserInput": "R6 revert check agy noid", "cwd": h.path})),
+        &pl(json!({"lastUserInput": "R6 revert check agy noid and tell me", "cwd": h.path})),
         true,
     )
     .unwrap()
@@ -2569,7 +2577,7 @@ fn a_030_window_that_told_the_empty_id_stays_quiet_for_agy_and_a_payload_with_no
     let agy_c1 = run_hook(
         &h,
         &runner,
-        &pl(json!({"lastUserInput": "R6 revert check agy", "conversationId": "c1", "cwd": h.path})),
+        &pl(json!({"lastUserInput": "R6 revert check agy and tell me the state", "conversationId": "c1", "cwd": h.path})),
         true,
     )
     .unwrap()
@@ -2581,7 +2589,7 @@ fn a_030_window_that_told_the_empty_id_stays_quiet_for_agy_and_a_payload_with_no
     let agy_c1_again = run_hook(
         &h,
         &runner,
-        &pl(json!({"lastUserInput": "R6 revert check agy again", "conversationId": "c1", "cwd": h.path})),
+        &pl(json!({"lastUserInput": "R6 revert check agy again and tell me", "conversationId": "c1", "cwd": h.path})),
         true,
     )
     .unwrap();
@@ -2657,10 +2665,10 @@ fn junk_values_inside_a_window_never_print_none_or_a_type() {
     };
     assert_eq!(Backoff::read(Path::new(&backoff_file(&h))).unwrap(), want);
     assert_eq!(
-        state_ask(&h, "s1", &PFake::out("R6 weakening")),
+        state_ask(&h, "s1", &PFake::out("1:2")),
         error_notice("", &hm(until))
     );
-    assert_eq!(state_ask(&h, "s2", &PFake::out("R6 weakening")), "");
+    assert_eq!(state_ask(&h, "s2", &PFake::out("1:2")), "");
 }
 
 #[test]
@@ -2778,8 +2786,8 @@ fn junk_session_values_read_as_defaults() {
         );
         let found = hook_ok(
             &h,
-            &PFake::out("R6 weakening"),
-            json!({"prompt": "R6 revert check", "session_id": "s1", "cwd": h.path}),
+            &PFake::out("1:2"),
+            json!({"prompt": "R6 revert check now and tell me the state", "session_id": "s1", "cwd": h.path}),
         )
         .unwrap();
         assert_eq!(found.items.len(), 1);
@@ -2790,11 +2798,11 @@ fn junk_session_values_read_as_defaults() {
 fn session_round_trip_keeps_the_030_keys() {
     // test_session_round_trip_keeps_the_030_keys
     let h = state_home();
-    let runner = PFake::out("R6 weakening");
+    let runner = PFake::out("1:2");
     let found = hook_ok(
         &h,
         &runner,
-        json!({"prompt": "R6 revert check", "session_id": "s1", "cwd": h.path}),
+        json!({"prompt": "what about R6 now, is it still on for us", "session_id": "s1", "cwd": h.path}),
     )
     .unwrap();
     let written = file_json(&session_file(&h, "s1"));
@@ -2808,7 +2816,7 @@ fn session_round_trip_keeps_the_030_keys() {
     let again = hook_ok(
         &h,
         &runner,
-        json!({"prompt": "R6 revert check two", "session_id": "s1", "cwd": h.path}),
+        json!({"prompt": "what about R6 again, is it still on for us", "session_id": "s1", "cwd": h.path}),
     )
     .unwrap();
     assert_eq!(again.items, vec![]);
@@ -2949,6 +2957,8 @@ struct Harness {
 impl Harness {
     fn new(model: &str) -> Harness {
         let h = py_home();
+        // more notes than the longest sequence has prompts, so each prompt has one to pick
+        bulk(&h, "global", (0..12).map(|i| format!("revert entry {i}")));
         let code = h.file("code");
         std::fs::create_dir_all(format!("{code}/alpha")).unwrap();
         let cwd = h.file(&format!(
@@ -2988,12 +2998,12 @@ impl Harness {
         n: usize,
     ) -> (bool, String, String, String, f64, f64) {
         let fake = match outcome {
-            "ok" => PFake::out("R6 weakening"),
+            "ok" => PFake::out("1:2"),
             "timeout" => PFake::timeout(),
             "blank" => PFake::fail("OSError", ""),
             _ => PFake::exit(1),
         };
-        let text = format!("R6 revert check {sid} {n}");
+        let text = format!("R6 revert check {sid} {n} and tell me the state");
         let (payload, agy) = match sid {
             "agy" => (
                 json!({"lastUserInput": text, "conversationId": "conv-1", "cwd": self.cwd}),
@@ -3274,61 +3284,6 @@ fn claude_output_that_is_not_utf8_raises_unicode_decode_error() {
     );
     // valid UTF-8 and CRLF are read as Python reads them
     assert_eq!(run("printf 'a\\r\\nb\\rc'").unwrap().stdout, "a\nb\nc");
-}
-
-#[test]
-fn query_limit_for_dedupe_is_capped() {
-    // test_query_limit_for_dedupe_is_capped. Python lowers `_MAX_QUERY_LIMIT` to 3; Rust's is 50
-    // A union of 55 items proves the 50-item cap vs 51: 60 "cafe" items (folded index) and 5
-    // "café" items (exact accent index) union to 55 before the cap.
-    let h = py_home();
-    set_config(
-        &h,
-        "[prompt_hook]\nlimit = 2\nmin_idf = 0.0\n[catch_up]\nenabled = false\n",
-    );
-    let filler: String = (0..80)
-        .map(|n| format!("filler{n}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    bulk(&h, "global", (0..60).map(|i| format!("Cafe cafe cafe {i}")));
-    bulk(&h, "global", (0..5).map(|i| format!("café {i} {filler}")));
-    let q = "café";
-    let wide = |limit| {
-        let a = QueryArgs {
-            limit,
-            home: Some(&h.path),
-            cwd: Some(&h.path),
-            ..Default::default()
-        };
-        super::run_query(q, &a, None)
-            .unwrap()
-            .into_iter()
-            .map(|it| it.id)
-            .collect::<Vec<_>>()
-    };
-    let ranked = wide(51);
-    assert_eq!(ranked.len(), 51);
-    write_state(
-        &session_file(&h, "s-cap"),
-        &format!(
-            "{{\"transcript_size\": 0, \"injected\": {}}}",
-            json!(ranked[..49])
-        ),
-    );
-    let found = hook_ok(
-        &h,
-        &PFake::out(q),
-        json!({"prompt": "café still failing please", "session_id": "s-cap", "cwd": h.path}),
-    )
-    .unwrap();
-    assert_eq!(
-        found
-            .items
-            .iter()
-            .map(|it| it.id.clone())
-            .collect::<Vec<_>>(),
-        ranked[49..50].to_vec()
-    );
 }
 
 #[test]

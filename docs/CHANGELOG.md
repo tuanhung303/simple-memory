@@ -4,10 +4,18 @@
 
 ### Changed
 
+- The prompt hook's one model call now picks notes instead of writing a search query. The local search finds up to 12 notes the session has not seen, and Haiku gets the prompt with one line per note (repo, kind, date, title, body start), secrets cut from both, and names the ones that fit, or none. An answer that is no pick list shows nothing, and `sm stats` counts it as a failed run. The follow-up `sm query` in the hint carries the local query.
+- A prompt of 3 to 7 words makes no model call: it gets the local search with its strict floor, logged as `fallback="short"`. A prompt the store holds no note for makes no call either. The local search skips words with accents, so a prompt whose only content words are accented finds nothing.
+- `[prompt_hook.projects]` codes count only when the prompt holds the code itself. The model no longer sees the table, so a project's plain name does not select its scope.
 - Schema version 4: `items_raw` is an external-content FTS5 index over `items` (`content='items'`), so the store no longer keeps a second copy of every title and body. The upgrade rebuilds the index from `items`; accented search works as before. `sm doctor` compares the `items_raw` index with `items`, and `sm doctor --rebuild-fts` rebuilds it with the FTS5 `rebuild` command.
+
+### Removed
+
+- `[prompt_hook] min_idf` and the `floor_dropped` field of hook.log. A config.toml that still sets `min_idf` keeps working, and `sm config` warns about the unknown key.
 
 ### Fixed
 
+- A `[prompt_hook] local_min_idf` the hook refuses now shows the `sm recall is off` line in the session, as a refused `default_bias` does.
 - The CI dead-code scan passes again: `local_query`, which only tests call, builds only for tests.
 
 ## 0.10.0

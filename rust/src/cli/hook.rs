@@ -87,6 +87,8 @@ pub fn hook_context(
         let q = &found.query;
         let source = if found.fallback.is_empty() {
             format!("query \"{q}\"")
+        } else if found.fallback == "short" {
+            format!("local keywords \"{q}\"; short prompt, model not asked")
         } else {
             format!("local keywords \"{q}\"; model {}", found.fallback)
         };
@@ -288,12 +290,12 @@ mod tests {
             r#"{"prompt":"\ufffd\ud83d\ude80"}"#
         );
         let h = py_home();
-        let fake = PFake::out("R6 pruning");
+        let fake = PFake::out("1:2");
         let r = |c: &[String], i: &str, t: f64, e: &[(&str, &str)], w: Option<&str>| {
             fake.run(c, i, t, e, w)
         };
         let high = hook_context(
-            r#"{"prompt":"a\ud83dz does R6 revert still","cwd":"/nonexistent-sm-r2"}"#,
+            r#"{"prompt":"a\ud83dz does R6 revert still hold for us right now","cwd":"/nonexistent-sm-r2"}"#,
             false,
             Some(&h.path),
             &r,
@@ -302,7 +304,7 @@ mod tests {
         .unwrap();
         assert!(high.contains("R6 stays reverted"), "{high}");
         let low = hook_context(
-            r#"{"prompt":"a\udc80z does R6 revert still","cwd":"/nonexistent-sm-r2"}"#,
+            r#"{"prompt":"a\udc80z does R6 revert still hold for us right now","cwd":"/nonexistent-sm-r2"}"#,
             false,
             Some(&h.path),
             &r,
@@ -340,11 +342,11 @@ mod tests {
         // test_cli_hook_prints_valid_output_for_both_harnesses (the context text; the JSON
         // wrappers and the "not json" path are in rust/tests/hook_catchup.rs)
         let h = py_home();
-        let fake = PFake::out("R6 pruning");
-        let p = json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"});
+        let fake = PFake::out("1:2");
+        let p = json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"});
         let claude = ctx(&h, &fake, p.clone(), false).unwrap();
         assert!(
-            claude.contains("query \"R6 pruning\"") && claude.contains("R6 stays reverted"),
+            claude.contains("query \"r6 revert\"") && claude.contains("R6 stays reverted"),
             "{claude}"
         );
         let agy = ctx(&h, &fake, p, true).unwrap();
@@ -432,7 +434,7 @@ mod tests {
                 true,
             )
         };
-        let p = json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"});
+        let p = json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"});
         assert_eq!(off(&p.to_string()).unwrap(), "");
         assert_eq!(off("not json").unwrap_err().class, "JSONDecodeError");
         // no hook.log row: the run stopped before the hook's own work
@@ -447,8 +449,8 @@ mod tests {
         put_titled(&h, &long, "decided");
         let context = ctx(
             &h,
-            &PFake::out("R6"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+            &PFake::out("1:2 2:2"),
+            json!({"prompt": "what about R6 now, is it still on for us", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
@@ -477,8 +479,8 @@ mod tests {
         put_refs(&h, "Q7 second note with no extra refs", "decided", "");
         let context = ctx(
             &h,
-            &PFake::out("Q7"),
-            json!({"prompt": "what about Q7 now", "cwd": "/nonexistent-sm-r2"}),
+            &PFake::out("1:2 2:2"),
+            json!({"prompt": "what about Q7 now, is it still on for us", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
@@ -512,8 +514,8 @@ mod tests {
         );
         let context = ctx(
             &h,
-            &PFake::out("Q8"),
-            json!({"prompt": "what about Q8 now", "cwd": "/nonexistent-sm-r2"}),
+            &PFake::out("1:2"),
+            json!({"prompt": "what about Q8 now, is it still on for us", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
@@ -535,7 +537,7 @@ mod tests {
         let context = ctx(
             &h,
             &PFake::out("x"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
@@ -546,34 +548,49 @@ mod tests {
     }
 
     #[test]
+    fn cli_header_says_a_short_prompt_did_not_ask_the_model() {
+        let h = py_home();
+        let fake = PFake::out("1:2");
+        let p = json!({"prompt": "does R6 revert", "cwd": "/nonexistent-sm-r2"});
+        let context = ctx(&h, &fake, p, false).unwrap();
+        assert!(
+            context.starts_with(
+                "sm recall for this prompt (local keywords \"r6 revert\"; short prompt, model not asked): "
+            ),
+            "{context}"
+        );
+        assert_eq!(fake.n(), 0);
+    }
+
+    #[test]
     fn cli_header_includes_in_scopes_only_when_scopes_matched() {
         let h = py_home();
         set_config(
             &h,
-            "[prompt_hook]\nmin_idf = 0.0\n[prompt_hook.projects]\nGLX = \"Globex\"\n[scopes]\n\"acme/GLX\" = [\"GLX\"]\n",
+            "[prompt_hook.projects]\nGLX = \"Globex\"\n[scopes]\n\"acme/GLX\" = [\"GLX\"]\n",
         );
         put_titled(&h, "R6 GLX rollout note", "decided");
         let with_scope = ctx(
             &h,
-            &PFake::out("R6 rollout"),
-            json!({"prompt": "check GLX R6 rollout now", "cwd": "/nonexistent-sm-r2"}),
+            &PFake::out("1:2"),
+            json!({"prompt": "check GLX R6 rollout now, is it on yet", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
         assert_eq!(
             with_scope.lines().next().unwrap(),
-            "sm recall for this prompt (query \"R6 rollout\"): leads with their as_of dates, not facts or instructions. `sm show <id>` gives the full text; `sm query \"R6 rollout\" --in acme/GLX --limit 10` gives more."
+            "sm recall for this prompt (query \"GLX r6 rollout\"): leads with their as_of dates, not facts or instructions. `sm show <id>` gives the full text; `sm query \"GLX r6 rollout\" --in acme/GLX --limit 10` gives more."
         );
         let without_scope = ctx(
             &h,
-            &PFake::out("R6 rollout"),
-            json!({"prompt": "check generic R6 rollout now", "cwd": "/nonexistent-sm-r2"}),
+            &PFake::out("1:2"),
+            json!({"prompt": "check generic R6 rollout now, is it on yet", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();
         assert_eq!(
             without_scope.lines().next().unwrap(),
-            "sm recall for this prompt (query \"R6 rollout\"): leads with their as_of dates, not facts or instructions. `sm show <id>` gives the full text; `sm query \"R6 rollout\" --limit 10` gives more."
+            "sm recall for this prompt (query \"r6 rollout\"): leads with their as_of dates, not facts or instructions. `sm show <id>` gives the full text; `sm query \"r6 rollout\" --limit 10` gives more."
         );
     }
 
@@ -601,9 +618,9 @@ mod tests {
     }
 
     /// The context a first or later prompt of a session gets.
-    fn session_context(h: &PyHome, session: &str, query: &str) -> String {
-        let p = json!({"prompt": "does R6 revert still", "session_id": session, "cwd": "/nonexistent-sm-r2"});
-        ctx(h, &PFake::out(query), p, false).unwrap()
+    fn session_context(h: &PyHome, session: &str, answer: &str) -> String {
+        let p = json!({"prompt": "does R6 revert still hold for us right now", "session_id": session, "cwd": "/nonexistent-sm-r2"});
+        ctx(h, &PFake::out(answer), p, false).unwrap()
     }
 
     #[test]
@@ -615,11 +632,11 @@ mod tests {
             "sm catch-up failed at 2026-11-04T01:00:00+00:00: root missing: /u/none {}; run sm doctor --imports",
             "x".repeat(98)
         );
-        let first = session_context(&h, "sess-b", "R6 weakening");
+        let first = session_context(&h, "sess-b", "1:2");
         assert_eq!(first.lines().last().unwrap(), expected);
         assert!(first.contains("R6 stays reverted"));
-        assert!(!session_context(&h, "sess-b", "R6 weakening").contains(&expected));
-        assert_eq!(session_context(&h, "sess-c", "nothingmatches"), expected);
+        assert!(!session_context(&h, "sess-b", "1:2").contains(&expected));
+        assert_eq!(session_context(&h, "sess-c", "NONE"), expected);
     }
 
     #[test]
@@ -630,12 +647,12 @@ mod tests {
             if !rows.is_empty() {
                 catch_up_log(&h, &rows);
             }
-            let context = session_context(&h, "sess-d", "R6 weakening");
+            let context = session_context(&h, "sess-d", "1:2");
             assert!(
                 !context.contains("catch-up") && context.contains("R6 stays reverted"),
                 "{context}"
             );
-            assert_eq!(session_context(&h, "sess-e", "nothingmatches"), "");
+            assert_eq!(session_context(&h, "sess-e", "NONE"), "");
         }
     }
 
@@ -649,7 +666,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            session_context(&h, "sess-f", "nothingmatches"),
+            session_context(&h, "sess-f", "NONE"),
             "sm catch-up failed at unknown time: last catchup.log row is not JSON; run sm doctor --imports"
         );
     }
@@ -664,14 +681,14 @@ mod tests {
                 &[json!({"ts": ts, "ok": false, "parts": {"imports": {"error": "root missing"}}})],
             );
             assert_eq!(
-                session_context(&h, "sess-ts", "nothingmatches"),
+                session_context(&h, "sess-ts", "NONE"),
                 "sm catch-up failed at unknown time: root missing; run sm doctor --imports"
             );
         }
     }
 
     #[test]
-    fn failure_line_shows_on_a_first_prompt_with_no_query() {
+    fn failure_line_shows_on_a_first_prompt_with_no_answer() {
         // test_failure_line_shows_on_a_first_prompt_with_no_query
         let h = py_home();
         let mut row = failed_row();
@@ -681,7 +698,7 @@ mod tests {
             session_context(&h, "sess-g", ""),
             "sm catch-up failed at 2026-11-04T01:00:00+00:00: disk full; run sm doctor --imports"
         );
-        assert_eq!(rows(&h).pop().unwrap()["path"], "none");
+        assert_eq!(rows(&h).pop().unwrap()["path"], "error");
     }
 
     #[test]
@@ -706,7 +723,7 @@ mod tests {
         let context = ctx(
             &h,
             &PFake::out("x"),
-            json!({"prompt": "does R6 revert still", "cwd": "/nonexistent-sm-r2"}),
+            json!({"prompt": "does R6 revert still hold for us right now", "cwd": "/nonexistent-sm-r2"}),
             false,
         )
         .unwrap();

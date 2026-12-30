@@ -12,13 +12,13 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use common::{git, open, put, scratch, sm, write};
+use common::{git, open, put, run_query, scratch, sm, write};
 use rusqlite::types::Value as Sql;
 use serde_json::{Value, json};
 use simple_memory::config::{load_config_value, scope_matchers, scopes_val};
 use simple_memory::core::item::Item;
 use simple_memory::core::rank::match_snippet;
-use simple_memory::service::query::{QueryArgs, StrList, run_query};
+use simple_memory::service::query::{QueryArgs, StrList};
 use simple_memory::service::recall::matching_scope_paths;
 use simple_memory::store::items::put_item;
 use simple_memory::store::search::{Filters, build_item_filters};
@@ -249,7 +249,7 @@ fn query_snippets_handle_utf8_nfd_emdash_ref_punctuation_and_tail_matches() {
 #[test]
 fn hook_prompt_lines_include_evidence_tag_for_both_harnesses() {
     let (d, home) = scratch();
-    let claude = fake_claude(d.path(), "R5 failover");
+    let claude = fake_claude(d.path(), "1:2 2:2");
     write(
         &home.join("config.toml"),
         &format!("[catch_up]\nenabled = false\n[prompt_hook]\nclaude_bin = \"{claude}\"\n"),
@@ -273,7 +273,7 @@ fn hook_prompt_lines_include_evidence_tag_for_both_harnesses() {
         "",
     );
 
-    let payload = json!({"prompt": "check the R5 failover status", "cwd": "/nonexistent-sm-wave1"})
+    let payload = json!({"prompt": "check the R5 failover status for us this week", "cwd": "/nonexistent-sm-wave1"})
         .to_string();
     let (code, out, err) = hook_prompt(&home, &["hook", "prompt"], &payload);
     assert_eq!(code, 0, "{err}");
@@ -306,9 +306,7 @@ fn hook_prompt_lines_include_evidence_tag_for_both_harnesses() {
 fn hook_haiku_path_routes_scopes_additively_without_dropping_cwd_repo_items() {
     let (d, home) = scratch();
     let cwd_repo = init_git_repo(d.path(), "anvil");
-    // Prompt says "Globex" in plain text; fake Haiku rewrites it to "GLX deploy" so the code
-    // appears in `query` (not `prompt`), proving both prompt and query are matched.
-    let claude = fake_claude(d.path(), "GLX deploy");
+    let claude = fake_claude(d.path(), "1:2 2:2 3:2 4:2");
     write(
         &home.join("config.toml"),
         &format!(
@@ -360,7 +358,7 @@ fn hook_haiku_path_routes_scopes_additively_without_dropping_cwd_repo_items() {
     );
 
     let payload = json!({
-        "prompt": "how does the Globex deploy work here?",
+        "prompt": "how does the GLX deploy work here for us now?",
         "cwd": cwd_repo.to_str().unwrap(),
     })
     .to_string();
@@ -472,7 +470,7 @@ fn hook_local_fallback_routes_scopes_additively_without_dropping_cwd_repo_items(
 fn matching_scope_paths_skips_empty_keys_matches_leaf_case_insensitively_and_degrades_on_bad_scopes()
  {
     let (d, home) = scratch();
-    let claude = fake_claude(d.path(), "GLX kiwi");
+    let claude = fake_claude(d.path(), "1:2");
     // Valid scopes with an implied ancestor "acme/globex" and an empty-matcher scope "emptyscope".
     write(
         &home.join("config.toml"),
@@ -500,17 +498,17 @@ fn matching_scope_paths_skips_empty_keys_matches_leaf_case_insensitively_and_deg
     // Prompt with no project code matches nothing despite empty/blank keys in [prompt_hook.projects]
     // (five spaces contain a 3-space run flanked by non-word chars, so stands_as_word would match "   ").
     assert_eq!(
-        matching_scope_paths(&cfg, "plain     unrelated prompt", "plain query", &projects),
+        matching_scope_paths(&cfg, "plain     unrelated prompt", &projects),
         Vec::<String>::new()
     );
     // Case-insensitive leaf segment match hits implied ancestor "acme/globex"; matcher hits "initech".
     assert_eq!(
-        matching_scope_paths(&cfg, "check GLOBEX status", "INI update", &projects),
+        matching_scope_paths(&cfg, "check GLOBEX status, INI update", &projects),
         vec!["acme/globex".to_string(), "initech".to_string()]
     );
 
     // Invalid [scopes] degrades gracefully in matching_scope_paths AND in `sm hook prompt` even
-    // when a configured project code DOES match the prompt/query.
+    // when a configured project code DOES match the prompt.
     write(
         &home.join("config.toml"),
         &format!(
@@ -526,7 +524,7 @@ fn matching_scope_paths_skips_empty_keys_matches_leaf_case_insensitively_and_deg
     let bad_cfg = load_config_value(home.to_str()).unwrap();
     let glx_projects = toml_projects(&[("", "empty"), ("GLX", "Globex")]);
     assert_eq!(
-        matching_scope_paths(&bad_cfg, "check GLX kiwi", "GLX kiwi", &glx_projects),
+        matching_scope_paths(&bad_cfg, "check GLX kiwi", &glx_projects),
         Vec::<String>::new()
     );
 
@@ -540,7 +538,7 @@ fn matching_scope_paths_skips_empty_keys_matches_leaf_case_insensitively_and_deg
         "",
     );
     let payload =
-        json!({"prompt": "check GLX kiwi now", "cwd": "/nonexistent-sm-wave1"}).to_string();
+        json!({"prompt": "check GLX kiwi now, is it still out there", "cwd": "/nonexistent-sm-wave1"}).to_string();
     let (code, out, err) = hook_prompt(&home, &["hook", "prompt"], &payload);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.contains("[m_g1] global fact decided"), "{out}");
@@ -576,7 +574,7 @@ fn matching_scope_paths_skips_empty_keys_matches_leaf_case_insensitively_and_deg
         ),
     );
     let payload_empty =
-        json!({"prompt": "check emptyscope kiwi now", "cwd": "/nonexistent-sm-wave1"}).to_string();
+        json!({"prompt": "check emptyscope kiwi now, is it still out there", "cwd": "/nonexistent-sm-wave1"}).to_string();
     let (code, out, err) = hook_prompt(&home, &["hook", "prompt"], &payload_empty);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.contains("[m_g1] global fact decided"), "{out}");
@@ -627,7 +625,6 @@ fn scope_matchers_dedupes_sql_orders_repo_before_sm_word_and_unknown_extra_scope
             home: home.to_str(),
             ..Default::default()
         },
-        None,
     )
     .unwrap_err();
     assert_eq!(err.class, "UnknownScope");
@@ -645,8 +642,7 @@ fn scope_matchers_dedupes_sql_orders_repo_before_sm_word_and_unknown_extra_scope
                 extra_scopes: StrList::Str("acme/missing"),
                 home: home.to_str(),
                 ..Default::default()
-            },
-            None,
+            }
         )
         .unwrap()
         .is_empty()
@@ -659,8 +655,7 @@ fn scope_matchers_dedupes_sql_orders_repo_before_sm_word_and_unknown_extra_scope
                 extra_scopes: StrList::Str("acme/missing"),
                 home: home.to_str(),
                 ..Default::default()
-            },
-            None,
+            }
         )
         .unwrap()
         .is_empty()

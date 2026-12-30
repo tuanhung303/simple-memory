@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{open, scratch, sm, write};
+use common::{open, run_query, scratch, sm, write};
 use serde_json::json;
 use simple_memory::config::Aliases;
 use simple_memory::core::item::Item;
@@ -13,7 +13,7 @@ use simple_memory::error::{Base, SmError};
 use simple_memory::service::doctor::{DoctorResult, run_doctor, tasklog_repo_dirs};
 use simple_memory::service::import_::{ImportResult, run_import};
 use simple_memory::service::put::{PutArgs, run_put};
-use simple_memory::service::query::{QueryArgs, run_query};
+use simple_memory::service::query::QueryArgs;
 use simple_memory::service::show::run_show_many;
 use simple_memory::service::supersede::run_supersede;
 use simple_memory::store::items::put_item;
@@ -59,7 +59,6 @@ fn query(home: &Path, text: &str, repo: &str) -> Vec<Item> {
             home: home.to_str(),
             ..Default::default()
         },
-        None,
     )
     .unwrap()
 }
@@ -277,7 +276,7 @@ fn service_put_validations_and_query_limit() {
             repo: "anvil",
             ..Default::default()
         };
-        let err = run_query("Body", &a, None).unwrap_err();
+        let err = run_query("Body", &a).unwrap_err();
         assert!(err.is(Base::Value) && err.msg.contains("limit"), "{err}");
     }
 }
@@ -604,7 +603,7 @@ fn service_tasklog_supersede_chains_b_a_c_and_cycles() {
         home: home.to_str(),
         ..Default::default()
     };
-    let all = run_query("step OR Cycle OR Missing", &a, None).unwrap();
+    let all = run_query("step OR Cycle OR Missing", &a).unwrap();
     let by = |src: &str| {
         all.iter()
             .find(|i| i.source == src)
@@ -820,10 +819,10 @@ fn service_doctor_imports_lists_files_not_stored() {
         home: home.to_str(),
         ..Default::default()
     };
-    let old_id = run_query("20260901-090000-00000001-o-1111", &all, None).unwrap()[0]
+    let old_id = run_query("20260901-090000-00000001-o-1111", &all).unwrap()[0]
         .id
         .clone();
-    let gone_id = run_query("20261001-090000-0000000e-g-eeee", &all, None).unwrap()[0]
+    let gone_id = run_query("20261001-090000-0000000e-g-eeee", &all).unwrap()[0]
         .id
         .clone();
     run_supersede(&old_id, &gone_id, home.to_str()).unwrap();

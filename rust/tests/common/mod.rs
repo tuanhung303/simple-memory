@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rusqlite::Connection;
+use simple_memory::core::item::Item;
+use simple_memory::error::SmError;
+use simple_memory::service::query::{QueryArgs, run_lookup};
 
 /// `sm <args>` as a user runs it: (exit code, stdout, stderr). HOME is the parent of `home`.
 pub fn sm(home: &Path, args: &[&str]) -> (i32, String, String) {
@@ -113,6 +116,15 @@ pub fn column(home: &Path, sql: &str) -> Vec<String> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+/// The items `run_lookup` finds, best first.
+pub fn run_query(text: &str, a: &QueryArgs) -> Result<Vec<Item>, SmError> {
+    Ok(run_lookup(text, a)?
+        .hits
+        .into_iter()
+        .map(|s| s.item)
+        .collect())
 }
 
 pub fn scratch() -> (tempfile::TempDir, PathBuf) {

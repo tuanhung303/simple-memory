@@ -23,7 +23,7 @@ use crate::core::terms::quote_fts_term;
 use crate::core::text::collapse_ws;
 use crate::core::text::{format_float, is_word};
 use crate::error::SmError;
-use crate::service::recall::{HAIKU_FLOOR_MIN_SCOPE, is_stopword};
+use crate::service::recall::{LOCAL_FLOOR_MIN_SCOPE, is_stopword};
 use crate::store::connect::connect_readonly;
 use crate::store::search::{
     Filters, SearchOpts, count_matches, count_scope, head, head_cap, ids_matching, search,
@@ -103,7 +103,7 @@ pub fn split_list(values: StrList) -> Vec<String> {
         .collect()
 }
 
-/// The keyword arguments of `run_query` and `run_lookup`.
+/// The keyword arguments of `run_lookup`.
 #[derive(Clone, Copy, Debug)]
 pub struct QueryArgs<'a> {
     pub limit: i64,
@@ -340,7 +340,8 @@ fn open<'a>(a: &QueryArgs<'a>, deadline: Option<Instant>) -> Result<Store<'a>, S
     }
 }
 
-/// `run_query`: `deadline` bounds the store's lock waits (the prompt hook).
+/// The items of a plain search, for tests.
+#[cfg(test)]
 pub fn run_query(
     query_text: &str,
     a: &QueryArgs,
@@ -380,7 +381,7 @@ pub fn scope_df<S: AsRef<str>>(
     Ok(out)
 }
 
-pub(crate) fn prefix_overlaps(a: &str, b: &str) -> bool {
+fn prefix_overlaps(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     short.len() >= 4 && short.bytes().all(|b| b.is_ascii_alphabetic()) && long.starts_with(short)
 }
@@ -519,9 +520,9 @@ pub struct BelowFloor {
 pub type LocalFound = (String, Vec<Item>, Option<BelowFloor>);
 
 /// `run_local_query`: (the local query, its top `limit + extra` items over the idf floor) on one
-/// connection (`store`, else one it opens) with the hook's deadline and `run_query`'s scope;
-/// ("", []) when none clears it. The floor applies only from HAIKU_FLOOR_MIN_SCOPE active items in
-/// scope, as the model's does.
+/// connection (`store`, else one it opens) with the hook's deadline and `run_lookup`'s scope;
+/// ("", []) when none clears it. The floor applies only from LOCAL_FLOOR_MIN_SCOPE active items in
+/// scope; `floor` replaces the config's (0.0 turns it off).
 #[allow(clippy::too_many_arguments)]
 pub fn run_local_query<S: AsRef<str>>(
     terms: &[S],
@@ -534,6 +535,7 @@ pub fn run_local_query<S: AsRef<str>>(
     cwd: Option<&str>,
     deadline: Option<Instant>,
     store: Option<&Connection>,
+    floor: Option<f64>,
 ) -> Result<LocalFound, SmError> {
     let a = QueryArgs {
         limit,
@@ -544,7 +546,7 @@ pub fn run_local_query<S: AsRef<str>>(
         store,
         ..Default::default()
     };
-    local_query_at(terms, codes, extra, &a, deadline, None)
+    local_query_at(terms, codes, extra, &a, deadline, floor)
 }
 
 fn local_query_at<S: AsRef<str>>(
@@ -589,7 +591,7 @@ fn local_query_at<S: AsRef<str>>(
     } else {
         count_scope(&conn, &filters)?
     };
-    if n_scope < HAIKU_FLOOR_MIN_SCOPE {
+    if n_scope < LOCAL_FLOOR_MIN_SCOPE {
         let kept = head(found, limit + extra);
         return Ok(if kept.is_empty() {
             (String::new(), Vec::new(), None)
@@ -715,7 +717,6 @@ fn other_repos(
     Ok((top.into_iter().collect(), cap))
 }
 
-/// `run_lookup`: `run_query` plus why per hit and the footer counts.
 /// A query token cut to the identifier it holds: the punctuation around it goes (`(ticket-x9)`
 /// gives `ticket-x9`), but a bracket that pairs with one inside it stays (`e1(c)`, `[a]b`).
 fn identifier_term(tok: &str) -> &str {
@@ -741,6 +742,7 @@ fn identifier_term(tok: &str) -> &str {
     &tok[lo..hi]
 }
 
+/// The items a search finds, why per hit, and the footer counts.
 pub fn run_lookup(query_text: &str, a: &QueryArgs) -> Result<Lookup, SmError> {
     let (filters, bias_list, scope_biases, _) = prepare(a, None)?;
     let o = SearchOpts {
@@ -1551,6 +1553,7 @@ mod tests {
             "alpha",
             StrList::None,
             Some(home),
+            None,
             None,
             None,
             None,
