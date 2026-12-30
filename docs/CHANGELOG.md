@@ -4,9 +4,10 @@
 
 ### Changed
 
+- A prompt of 8 or more words with an accented word, such as one in Vietnamese, gets English search words from the same model call that picks its notes. The local search skips accented words and the notes are in English, so such a prompt often missed its note. A second local search with the model's words and the strict floor adds its hits after the notes scored 2 and before those scored 1, and the hint's follow-up `sm query` carries the English words. Such a prompt asks the model even when the first search finds nothing. There is still one model call per prompt, and a prompt without accents is handled as before.
 - The prompt hook's one model call now picks notes instead of writing a search query. The local search finds up to 12 notes the session has not seen, and Haiku gets the prompt with one line per note (repo, kind, date, title, body start), secrets cut from both, and names the ones that fit, or none. An answer that is no pick list shows nothing, and `sm stats` counts it as a failed run. The follow-up `sm query` in the hint carries the local query.
-- A prompt of 3 to 7 words makes no model call: it gets the local search with its strict floor, logged as `fallback="short"`. A prompt the store holds no note for makes no call either. The local search skips words with accents, so a prompt whose only content words are accented finds nothing.
-- `[prompt_hook.projects]` codes count only when the prompt holds the code itself. The model no longer sees the table, so a project's plain name does not select its scope.
+- A prompt of 3 to 7 words makes no model call: it gets the local search with its strict floor, logged as `fallback="short"`. A prompt without accented words that the store holds no note for makes no call either.
+- `[prompt_hook.projects]` codes count only when the prompt holds the code itself. The model sees the table only for a prompt with accented words, so in any other prompt a project's plain name does not select its scope.
 - Schema version 4: `items_raw` is an external-content FTS5 index over `items` (`content='items'`), so the store no longer keeps a second copy of every title and body. The upgrade rebuilds the index from `items`; accented search works as before. `sm doctor` compares the `items_raw` index with `items`, and `sm doctor --rebuild-fts` rebuilds it with the FTS5 `rebuild` command.
 
 ### Removed

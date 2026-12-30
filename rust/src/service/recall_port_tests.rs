@@ -476,12 +476,14 @@ fn model_input_cuts_long_owner_words_and_drops_the_paste() {
     assert!(!sent.contains("pasted body"));
 }
 
-fn pick(prompt: &str, f: &PFake) -> Result<Option<Vec<usize>>, SmError> {
+fn pick(prompt: &str, f: &PFake) -> Result<Option<Vec<(usize, u8)>>, SmError> {
     let r =
         |c: &[String], i: &str, t: f64, e: &[(&str, &str)], w: Option<&str>| f.run(c, i, t, e, w);
     let mut note = Item::new("m_1", "anvil", "fact", "R6 note", "R6 note", "decided");
     note.as_of = "2026-01-02T03:04:05+00:00".into();
-    pick_notes(prompt, &[note], "haiku", 8.0, "claude", None, &r)
+    let input = pick_input(prompt, &[note], PICK_ASK);
+    let answer = ask_model(PICK_RULES, &input, "haiku", 8.0, "claude", None, &r)?;
+    Ok(parse_picks(&answer, 1))
 }
 
 #[test]
@@ -498,7 +500,7 @@ fn the_pick_call_sends_the_question_after_a_long_paste() {
 fn the_pick_call_sends_prompt_and_notes_on_stdin_with_hooks_off_and_reads_the_last_line() {
     // test_rewrite_query_sends_prompt_on_stdin_with_hooks_off_and_cleans_output
     let fake = PFake::out("some words first\n1:2\n\n");
-    assert_eq!(pick("-R6 status now", &fake).unwrap(), Some(vec![0]));
+    assert_eq!(pick("-R6 status now", &fake).unwrap(), Some(vec![(0, 2)]));
     let calls = fake.calls.borrow();
     assert_eq!(
         calls[0].input,
@@ -527,7 +529,7 @@ fn the_pick_call_sends_prompt_and_notes_on_stdin_with_hooks_off_and_reads_the_la
 #[test]
 fn the_pick_call_turns_off_nonessential_claude_traffic_and_thinking() {
     // test_rewrite_query_turns_off_nonessential_claude_traffic (params: inherited None and "0").
-    // pick_notes sets each pair itself with no read of the inherited value, so the inherited
+    // ask_model sets each pair itself with no read of the inherited value, so the inherited
     // value cannot matter; the process env is shared by parallel tests and is not set here.
     let fake = PFake::out("1:2\n");
     pick("x y z", &fake).unwrap();
@@ -567,7 +569,7 @@ fn run_prompt_hook_searches_picks_and_logs() {
     let system = &cmd[cmd.iter().position(|a| a == "--system-prompt").unwrap() + 1];
     assert_eq!(system, PICK_RULES);
     assert_eq!(calls[0].timeout, 8.0);
-    // the model runs in the hook's own folder (pick_notes passes cwd=home), not the prompt's
+    // the model runs in the hook's own folder (ask_model gets workdir=home), not the prompt's
     assert_eq!(calls[0].cwd.as_deref(), Some(h.path.as_str()));
     let last = rows(&h).pop().unwrap();
     assert_eq!(last["query"], "r6 revert");

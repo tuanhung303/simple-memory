@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 use simple_memory::core::item::Item;
 use simple_memory::error::SmError;
 use simple_memory::service::capture::Completed;
-use simple_memory::service::recall::{PICK_RULES, Recall, SessionState, run_prompt_hook_json};
+use simple_memory::service::recall::{
+    Backoff, FAILURE_DEDUPE_S, PICK_RULES, Recall, SessionState, WORDS_RULES, run_prompt_hook_json,
+};
 use simple_memory::store::items::put_item;
 
 const TS: &str = "2026-10-25T10:00:00+00:00";
@@ -451,6 +453,164 @@ fn an_instruction_in_a_note_or_the_prompt_changes_only_the_picks() {
         !log.contains("sm retire") && !log.contains("sockets"),
         "{log}"
     );
+}
+
+// ---------------------------------------------------------------- a prompt with accented words
+
+/// Eight words or more; `walrus` is the only one the store holds.
+const ACCENTED: &str = "cần cẩu walrus ở cảng đã sơn lại chưa vậy";
+
+/// `walrus_store(n)` plus `m_crane`, which shares no word with ACCENTED.
+fn crane_store(n: usize) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (d, home, repo) = walrus_store(n);
+    let title = "harbor crane repainted";
+    seed_item(&home, "m_crane", "anvil", title, title, "");
+    (d, home, repo)
+}
+
+fn system_of(call: &Call) -> &str {
+    call.0.last().unwrap()
+}
+
+#[test]
+fn an_accented_prompt_gets_a_second_search_with_the_models_words_from_one_call() {
+    let (_d, home, repo) = crane_store(3);
+    let reply = "harbor crane repainted\n2:1 3:2";
+    let (found, calls) = run_hook(&home, ACCENTED, &repo, "s-1", (0, reply));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(system_of(&calls[0]), WORDS_RULES);
+    assert!(calls[0].1.ends_with("then number:score pairs or NONE."));
+    // the note scored 2, then what the words found, then the note scored 1
+    let lines: Vec<&str> = calls[0]
+        .1
+        .lines()
+        .filter(|l| l.contains(": walrus pool "))
+        .collect();
+    let nth = |n: usize| {
+        let (_, title) = lines[n - 1].split_once(": walrus pool ").unwrap();
+        format!("m_w_{}", &title[..2])
+    };
+    let found = found.unwrap();
+    assert_eq!(ids(&found), [nth(3).as_str(), "m_crane", nth(2).as_str()]);
+    // the hint's follow-up query holds the English words
+    assert_eq!(found.unwrap().query, "harbor crane repainted");
+    let row = hook_log_rows(&home).pop().unwrap();
+    assert_eq!(
+        (&row["path"], &row["query"]),
+        (&json!("haiku"), &json!("harbor crane repainted"))
+    );
+    // what the session was shown does not come back
+    let again = run_ok(
+        &home,
+        ACCENTED,
+        &repo,
+        "s-1",
+        "harbor crane repainted\nNONE",
+    );
+    assert_eq!(ids(&again.unwrap()), Vec::<&str>::new());
+}
+
+#[test]
+fn an_accented_prompt_with_no_candidate_still_asks_and_shows_what_the_words_find() {
+    let (_d, home, repo) = crane_store(1);
+    let prompt = ACCENTED.replace("walrus ", "");
+    let reply = "harbor crane repainted\nNONE";
+    let (found, calls) = run_hook(&home, &prompt, &repo, "", (0, reply));
+    assert_eq!((ids(&found.unwrap()), calls.len()), (vec!["m_crane"], 1));
+    // words under the strict floor add nothing
+    let (found, _) = run_hook(&home, &prompt, &repo, "", (0, "neutral entry\nNONE"));
+    assert_eq!(ids(&found.unwrap()), Vec::<&str>::new());
+}
+
+#[test]
+fn a_note_that_is_picked_and_found_shows_once() {
+    let (_d, home, repo) = crane_store(0);
+    let prompt = ACCENTED.replace("walrus", "crane");
+    let found = run_ok(&home, &prompt, &repo, "", "harbor crane repainted\n1:2");
+    assert_eq!(ids(&found.unwrap()), ["m_crane"]);
+}
+
+#[test]
+fn only_accents_in_the_owners_own_eight_words_ask_for_search_words() {
+    let (_d, home, repo) = crane_store(2);
+    let pasted = format!("{WALRUS} <pasted_content id=\"1\">cần cẩu ở cảng</pasted_content>");
+    for prompt in [WALRUS, &pasted] {
+        let (found, calls) = run_hook(&home, prompt, &repo, "", (0, "1:2"));
+        assert_eq!(system_of(&calls[0]), PICK_RULES, "{prompt}");
+        assert_eq!(ids(&found.unwrap()).len(), 1);
+    }
+    let (_, calls) = run_hook(&home, "cần cẩu walrus sơn chưa", &repo, "", (0, "1:2"));
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_bad_answer_to_an_accented_prompt_shows_no_more_than_its_picks() {
+    let (_d, home, repo) = crane_store(1);
+    let prose = "the harbor crane repainted note seems to be the one that this message is about";
+    for (reply, shown, path) in [
+        // no words line, NONE or prose: the picks alone
+        ("1:2", vec!["m_w_00"], "haiku"),
+        ("NONE\n1:2", vec!["m_w_00"], "haiku"),
+        (&format!("{prose}\n1:2"), vec!["m_w_00"], "haiku"),
+        ("NONE\nNONE", vec![], "none"),
+        // no pick list: nothing, also when the line above it reads as words
+        ("harbor crane repainted", vec![], "error"),
+        (
+            "harbor crane repainted\nthe first one fits",
+            vec![],
+            "error",
+        ),
+        ("", vec![], "error"),
+    ] {
+        let found = run_ok(&home, ACCENTED, &repo, "", reply).unwrap();
+        assert_eq!(ids(&found), shown, "{reply}");
+        let row = hook_log_rows(&home).pop().unwrap();
+        assert_eq!(row["path"], path, "{reply}");
+    }
+    assert!(!home.join("hook/backoff.json").exists());
+}
+
+#[test]
+fn an_accented_prompt_falls_back_to_its_own_words_when_the_model_is_down_or_in_backoff() {
+    let (_d, home, repo) = crane_store(1);
+    let title = "zircon kudu okapi";
+    seed_item(&home, "m_r", "anvil", title, title, "");
+    let prompt = format!("{ACCENTED} zircon kudu okapi");
+    let state = home.join("hook/backoff.json");
+    let reply = "harbor crane repainted\n1:2";
+    for failure in 1..=3 {
+        let (found, calls) = run_hook(&home, &prompt, &repo, "", (1, reply));
+        let found = found.unwrap();
+        assert_eq!((ids(&found), calls.len()), (vec!["m_r"], 1), "{failure}");
+        assert_eq!(found.unwrap().fallback, "error");
+        let mut b = Backoff::read(&state).unwrap();
+        b.last_failure_at -= FAILURE_DEDUPE_S;
+        b.write(&state).unwrap();
+    }
+    let (found, calls) = run_hook(&home, &prompt, &repo, "", (0, reply));
+    let found = found.unwrap();
+    assert_eq!((ids(&found), calls.len()), (vec!["m_r"], 0));
+    assert_eq!(found.unwrap().fallback, "backoff");
+}
+
+#[test]
+fn the_models_words_can_name_a_project_and_add_its_scope() {
+    let (_d, home, repo) = crane_store(0);
+    let title = "GLX zircon failover";
+    seed_item(&home, "m_glx", "globex-web", title, title, "");
+    write_cfg(
+        &home,
+        "[prompt_hook.projects]\nGLX = \"Globex web\"\n\
+         [scopes]\n\"acme/globex\" = [\"repo:globex-web\", \"GLX\"]\n",
+    );
+    let reply = "GLX zircon failover\nNONE";
+    let (found, calls) = run_hook(&home, ACCENTED, &repo, "", (0, reply));
+    assert!(system_of(&calls[0]).ends_with("\n- GLX: Globex web"));
+    let found = found.unwrap();
+    assert_eq!(ids(&found), ["m_glx"]);
+    assert_eq!(found.unwrap().scopes, ["acme/globex"]);
+    let row = hook_log_rows(&home).pop().unwrap();
+    assert_eq!(row["scopes"], json!(["acme/globex"]));
 }
 
 // ---------------------------------------------------------------- settings and scope
