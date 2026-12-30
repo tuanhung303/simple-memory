@@ -594,6 +594,34 @@ fn an_accented_prompt_falls_back_to_its_own_words_when_the_model_is_down_or_in_b
 }
 
 #[test]
+fn a_second_search_that_runs_out_of_time_keeps_the_picks() {
+    let (_d, home, repo) = crane_store(1);
+    // the first search has its answer; then git blocks on a config nobody writes to, and the model
+    // leaves under git's own 2 s of the 12 s budget, so the second search's repo lookup is cut off
+    let config = repo.join(".git/config");
+    let run = |_: &[String], _: &str, _: f64, _: &[(&str, &str)], _: Option<&str>| {
+        std::fs::remove_file(&config).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&config).status();
+        assert!(made.unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(10_500));
+        Ok(Completed {
+            returncode: 0,
+            stdout: "harbor crane repainted\n1:1\n".into(),
+            stderr: String::new(),
+        })
+    };
+    let input = payload(ACCENTED, &repo, "");
+    let found = run_prompt_hook_json(&input, false, home.to_str(), &run).unwrap();
+    assert_eq!(ids(&found), ["m_w_00"]);
+    assert_eq!(found.unwrap().query, "walrus");
+    let row = hook_log_rows(&home).pop().unwrap();
+    assert_eq!(
+        (&row["path"], &row["error"], &row["ids"]),
+        (&json!("haiku"), &json!("budget"), &json!(["m_w_00"]))
+    );
+}
+
+#[test]
 fn the_models_words_can_name_a_project_and_add_its_scope() {
     let (_d, home, repo) = crane_store(0);
     let title = "GLX zircon failover";
